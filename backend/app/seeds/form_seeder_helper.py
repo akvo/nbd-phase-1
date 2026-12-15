@@ -6,6 +6,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 from app.models.form import (
     Form,
+    FormKoboSource,
     QuestionGroup,
     Question,
     Option,
@@ -519,7 +520,36 @@ def seed_forms(
             )
             db.flush()
 
-        # 6. Publish Form to make it active and generate a schema snapshot
+        # 6. Upsert optional kobo_sources mappings
+        for ks_data in form_data.get("kobo_sources") or []:
+            asset_id = ks_data.get("kobo_asset_id")
+            if not asset_id:
+                continue
+            existing_ks = (
+                db.query(FormKoboSource)
+                .filter(FormKoboSource.kobo_asset_id == asset_id)
+                .first()
+            )
+            if not existing_ks:
+                db.add(
+                    FormKoboSource(
+                        form_id=form.id,
+                        kobo_asset_id=asset_id,
+                        country=ks_data.get("country"),
+                        label=ks_data.get("label"),
+                        field_map=ks_data.get("field_map"),
+                        is_active=ks_data.get("is_active", True),
+                    )
+                )
+            else:
+                existing_ks.form_id = form.id
+                existing_ks.country = ks_data.get("country")
+                existing_ks.label = ks_data.get("label")
+                existing_ks.field_map = ks_data.get("field_map")
+                existing_ks.is_active = ks_data.get("is_active", True)
+            db.flush()
+
+        # 7. Publish Form to make it active and generate a schema snapshot
         should_publish = (
             publish_override if publish_override is not None else True
         )

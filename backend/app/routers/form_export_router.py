@@ -47,10 +47,20 @@ def export_form_json(
 def export_form_xlsform(
     form_id: int,
     draft: bool = False,
+    country: str | None = None,
+    basin: str | None = None,
+    default_lang: str | None = None,
     db: Session = Depends(get_db),
 ):
     try:
-        file_stream = FormExportService.generate_xlsform(db, form_id, draft)
+        file_stream = FormExportService.generate_xlsform(
+            db,
+            form_id,
+            draft,
+            country=country,
+            basin=basin,
+            default_lang=default_lang,
+        )
         filename = f"form_{form_id}_xlsform.xlsx"
         headers = {"Content-Disposition": f"attachment; filename={filename}"}
         return StreamingResponse(
@@ -81,9 +91,15 @@ def export_form_xlsform(
     "/reference/spatial-cascade/csv",
     dependencies=[Depends(get_current_user)],
 )
-def export_spatial_cascade_csv(db: Session = Depends(get_db)):
+def export_spatial_cascade_csv(
+    country: str | None = None,
+    basin: str | None = None,
+    db: Session = Depends(get_db),
+):
     try:
-        output = FormExportService.generate_spatial_cascade_csv(db)
+        output = FormExportService.generate_spatial_cascade_csv(
+            db, country=country, basin=basin
+        )
         headers = {
             "Content-Disposition": "attachment; filename=spatial_cascade.csv"
         }
