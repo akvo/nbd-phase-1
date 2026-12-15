@@ -15,9 +15,9 @@ The NBD platform currently models two transboundary pilot basins (**Mara** and *
 
 To onboard the **Kagera Basin** across **three countries — Burundi (`BI`), Tanzania (`TZ`), and Rwanda (`RW`)** — the platform must support:
 
-1. **Channel Separation**:
-   - **WhatsApp (3 country-specific Twilio numbers under 1 Twilio Account SID)**: Used for **Citizen Pollution / Incident Reporting**, with country-isolated spatial pipelines and automatic language selection per receiving `To` WhatsApp number (`BI` → French `fr`, `TZ` → Kiswahili `sw`, `RW` → configurable `rw`/`en` pending final decision).
-   - **KoboToolbox (3 country-specific Kobo forms → 1 Master Form in NBD)**: Used for **Citizen Scientist River/Site Sampling**, allowing country-tailored Kobo forms to ingest into a single unified Master Form for Kagera.
+1. **Channel Separation & Form Reuse**:
+   - **WhatsApp (3 country-specific Twilio numbers under 1 Twilio Account SID)**: Used for **Citizen Pollution / Incident Reporting**, reusing the existing **`Pollution Reporting Form`** (`form_id=1`, `FormType.CITIZEN_REPORTER`) enriched with French (`fr`) and Kinyarwanda (`rw`) question/option translations, with country-isolated `SpatialBoundary` cascades and automatic language selection per receiving `To` WhatsApp number (`BI` → `fr`, `TZ` → `sw`, `RW` → configurable `rw`/`en`).
+   - **KoboToolbox (3 country-specific Kobo forms → 1 Master Form in NBD)**: Used for **Citizen Scientist Wetland Monitoring**, creating 1 dedicated Master Form **`Kagera Wetland Monitoring`** (`FormType.CITIZEN_SCIENTIST`, cloned from `Monthly Wetland Sampling` schema & A–E scoring) with `NBD-KAG-001`–`008` site options, allowing country-tailored Kobo forms (`BI`, `TZ`, `RW`) to ingest into that single Master Form.
 2. **Spatial Hierarchy (`Kagera -> Rivers -> Site`)**:
    - Extend the existing `wetlands` table with `waterbody_type` (`"WETLAND"` | `"RIVER"`, default `"WETLAND"`) and relax `Wetland.geom` from `MULTIPOLYGON` to generic `GEOMETRY(GEOMETRY, srid=4326)` (supporting `MultiPolygon`, `Polygon`, `LineString`, and `MultiLineString` for river centerlines/buffers). This keeps all downstream `Site`, `Datapoint`, `HealthScore`, `FgdRecord`, and portal drawers compatible without breaking foreign keys, while allowing the UI to display **"Rivers"** when `waterbody_type == "RIVER"` (or basin is `KAGERA`).
    - Add an explicit `country` (`VARCHAR(50)`, indexed) column to both `sites` and `spatial_boundaries` (e.g., `"Burundi"`, `"Tanzania"`, `"Rwanda"`, `"Kenya"`, `"Uganda"`).
@@ -38,10 +38,9 @@ To onboard the **Kagera Basin** across **three countries — Burundi (`BI`), Tan
        - `kagera-admin-level3.csv` + `.geojson`: Dissolved (`shapely.ops.unary_union`) to produce `KAGERA` `Basin.geom` (`kagera-basin.geojson`), plus topology-preserving web-optimized GeoJSONs (`simplify(0.0005, preserve_topology=True)` + 5-decimal rounding) in `/frontend/public/spatial/` (`kagera-waterbodies.geojson`, `kagera-wards.geojson`) while keeping raw Joy assets untouched in `/backend/app/seeds/spatial/`.
 
 > [!IMPORTANT]
-> **Open Items / Pending External Confirmation (`NEED_FURTHER_DISCUSSION`)**:
-> 1. **Kagera Master Form River Sampling Schema & Scoring**: Exact questions and whether Kagera uses the same parameters as `Monthly Wetland Sampling` (pH, DO, temp, ecological → A–E scoring) or a custom River schema must be confirmed with Joy (`NEED_FURTHER_DISCUSSION`). Wave 1 implements the form-agnostic 3-to-1 Kobo mapping engine without blocking on the final questionnaire.
-> 2. **PR #176 GitHub Merge Prerequisite**: Merge PR #176 (`origin/Kagera-Spatial-Assets`) into `main` on GitHub before branching for Wave 1 so spatial assets are already in place for `TASK-07`.
-> 3. **Rwanda WhatsApp Language & 3 Twilio Numbers**: Final confirmation of Kinyarwanda (`rw`) vs. an alternative default language for Rwanda and provisioning of the 3 Twilio numbers (`Burundi`, `Tanzania`, `Rwanda`); configuration is externalized via `WHATSAPP_CHANNELS_JSON` so it can be switched without code changes.
+> **Remaining Operational Prerequisites (`Wave 0` / `Wave 2`)**:
+> 1. **PR #176 GitHub Merge Prerequisite**: Merge PR #176 (`origin/Kagera-Spatial-Assets`) into `main` on GitHub before branching for Wave 1 so spatial assets are already in place for `TASK-07`.
+> 2. **Kobo Deployment & Twilio Numbers (Wave 2 Go-Live)**: After Wave 1 generates the 3 ready-to-upload country XLSForms + `spatial_cascade.csv` packages, deploy them to KoboToolbox to obtain the 3 `kobo_asset_id`s, provision the 3 Twilio numbers (`Burundi`, `Tanzania`, `Rwanda`), and confirm final Rwanda language (`rw` vs. alternative — switchable in `WHATSAPP_CHANNELS_JSON` without code changes).
 
 ---
 
@@ -203,11 +202,13 @@ flowchart LR
 - **Brief Submission Country & Reference Filtering (`option_resolver.py`, `schemas/submission.py`, `spatial_router.py`)**:
   - Add `reported_country: Optional[str]` on brief submission responses (resolved from `SpatialBoundary.country` of `location_id` or `Site.country`) so the Portal `Country` filter scopes both sites and pollution reports.
   - Add optional `?basin=&country=` query params on `/api/v1/reference/sub-counties` and `/api/v1/reference/sub-counties/{parent_id}`.
-- **Country-Filtered Export (`form_export.py` & `form_export_router.py`)**:
-  - Add `"rw": "Kinyarwanda (rw)"` to `language_map`.
+- **Country-Filtered Export & Multilingual Pack (`form_export.py`, `form_export_router.py`, `form_seeder_helper.py`)**:
+  - Add `"rw": "Kinyarwanda (rw)"` to `language_map` and add `elif lang == "rw":` numeric validation messages (`constraint_message` for `pH`, `temp`, `DO`).
   - `GET /api/v1/forms/{form_id}/export/xlsform?country=Burundi&basin=KAGERA&default_lang=fr`
   - `GET /api/v1/reference/spatial-cascade/csv?country=Burundi&basin=KAGERA`
-  - Normalizes `country` via `normalize_country_name()` and filters exported `basin`, `region`/`district`/`subcounty`, `wetland`/`river`, and `site` rows to the requested `basin` and `country`.
+  - Normalizes `country` via `normalize_country_name()`, filters exported `basin`, `region`/`district`/`subcounty`, `wetland`/`river`, and `site` rows to the requested `basin` and `country`, **and** filters `QuestionType.option` choices on `site` / `site_id` / `site_code` questions against `Site` codes matching `(country, basin)` so Burundi/Tanzania/Rwanda XLSForms only include their own sites.
+  - **Safe Seeding Identifier (`Form.uuid`)**: In `/backend/app/seeds/form_seeder_helper.py`, support lookup by deterministic `form_data["uuid"]` (`Form.uuid`) before `form_id`/`name` (omitting hardcoded `form_id: 2` and explicit group/question/option IDs in `Kagera Wetland Monitoring` seed JSON so it never overwrites `Monthly Wetland Sampling` even if renamed), and sync `form_id_seq` (`setval`) before inserting new forms.
+  - **Domain Submission Filtering (`submission_router.py`)**: Ensure `domain="wetland"` queries by `Form.type == FormType.CITIZEN_SCIENTIST.value` (combined with active basin/site filtering) so both `Monthly Wetland Sampling` and `Kagera Wetland Monitoring` records appear under their respective selected basin (`MARA`, `SIO_SITEKO`, `KAGERA`).
 
 #### Spatial Schemas (`/backend/app/schemas/spatial.py`)
 - Expose `country: str | None` and `basin_code: str | None` on `Site` response schema; expose `waterbody_type: str` on `Wetland` response schema and support `Geometry` types in `WetlandBase.validate_geom` (`Polygon`, `MultiPolygon`, `LineString`, `MultiLineString`).
@@ -263,11 +264,11 @@ flowchart LR
 
 ## 7. Vibe Coding Estimation ⏱️
 
-> Executed in two waves: **Wave 1** now includes **TASK-07** (spatial seeding & web-optimized GeoJSONs using PR #176 assets once merged to `main`), while **Wave 2** focuses on finalizing the Kagera Master Form, 3 country Kobo forms, and E2E go-live. No single task exceeds 4 hours.
-- **Confidence Level**: High (Wave 1, including spatial seeding from PR #176) / Medium (Wave 2 — depends on Master Form River questions confirmation & Rwanda WA language)
-- **Dependencies**: Merge PR #176 (`origin/Kagera-Spatial-Assets`) on GitHub before Wave 1, Master Form River questions confirmation, Rwanda WA language & 3 Twilio numbers confirmation.
+> Executed in two waves: **Wave 1** now delivers the full core engine, PR #176 spatial seeding (`TASK-07`), **and** the `Kagera Wetland Monitoring` Master Form seed + `fr`/`rw` `Pollution Reporting Form` translations + 3 ready-to-upload country XLSForm packages (`TASK-08`). **Wave 2** (`TASK-09`) is strictly operational go-live: deploying the 3 XLSForms to KoboToolbox, wiring the 3 `kobo_asset_id`s & 3 Twilio numbers, and running live E2E verification. No single task exceeds 4 hours.
+- **Confidence Level**: High (Wave 1 & Wave 2 — all form schemas, scoring, and spatial assets are now confirmed)
+- **Dependencies**: Merge PR #176 (`origin/Kagera-Spatial-Assets`) on GitHub before Wave 1; 3 Twilio numbers + 3 Kobo asset IDs for Wave 2 go-live.
 
-### Wave 1 — Platform Readiness, Core Multi-Country Engine & Spatial Seeding (Ready After PR #176 Merge)
+### Wave 1 — Platform Readiness, Core Engine, Spatial Seeding & Master Form (Ready After PR #176 Merge)
 
 | Task ID | Component & Description | Vibe Coding (Dev) | Automated Testing | QA & Review | Total Est. Time | Priority |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
@@ -278,10 +279,10 @@ flowchart LR
 | **TASK-05** | **Smart WA Location Engine (List vs. Fuzzy + Auto-Skip)**: `resolve_location_input_mode()` (`parent_db_level < 3` or `<=10` list vs `>10` fuzzy), single-child auto-skip breadcrumb, accent-insensitive Recursive CTE fuzzy search, and Top-5 pick UX | 50m | 40m | 20m | **110m (1.8h)** | Must Have |
 | **TASK-06** | **Frontend Dynamic Multi-Basin, Country Filter & Admin UI**: Remove hardcoded `MARA`/`SIO` ternaries in `page.tsx`, add `Country` filter, dynamic `"Rivers"` label, Site country options, and Admin Kobo Sources modal | 60m | 35m | 20m | **115m (1.9h)** | Must Have |
 | **TASK-07** | **Ingest & Seed Kagera Spatial Assets (PR #176)**: Dissolve `kagera-basin.geojson`, seed 4 Rivers (`waterbody_type="RIVER"`), auto-snap `NBD-KAG-001`–`008` sites with `country`, seed 2,075 admin boundaries (skip `Ward=="Waterbody"`), and generate web-optimized `/frontend/public/spatial/` GeoJSONs | 40m | 20m | 15m | **75m (1.25h)** | Must Have |
+| **TASK-08** | **Seed Kagera Master Form, `fr`/`rw` Pollution Translations & 3 XLSForm Exports**: Seed `Kagera Wetland Monitoring` (cloned from `Monthly Wetland Sampling`, `FormType.CITIZEN_SCIENTIST`), add `fr`/`rw` translations to `Pollution Reporting Form`, and generate 3 ready-to-upload country XLSForm + cascade packages | 40m | 25m | 15m | **80m (1.3h)** | Must Have |
 
-### Wave 2 — Kagera Master Form Seeding, 3 Country Kobo Exports & E2E Go-Live
+### Wave 2 — Kobo Deployment, Twilio Channel Wiring & E2E Go-Live
 
 | Task ID | Component & Description | Vibe Coding (Dev) | Automated Testing | QA & Review | Total Est. Time | Priority |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
-| **TASK-08** | **Seed Kagera Master Form & 3 Country Kobo Exports**: Finalize Master Form Kagera JSON (after `NEED_FURTHER_DISCUSSION` with Joy), export 3 country XLSForms + cascades, and bind 3 `kobo_asset_id`s | 40m | 25m | 15m | **80m (1.3h)** | Must Have |
-| **TASK-09** | **E2E Multi-Country Verification & Doc Sync**: End-to-end simulation of 3 WA numbers (BI/TZ/RW), 3-to-1 Kobo sync, portal multi-country verification, and LLD/architecture map alignment | 25m | 35m | 15m | **75m (1.25h)** | Must Have |
+| **TASK-09** | **Deploy 3 Kobo Forms, Configure 3 WA Numbers & E2E Verification**: Upload 3 XLSForms to Kobo, bind 3 `kobo_asset_id`s to `Kagera Wetland Monitoring`, configure 3 Twilio numbers in `WHATSAPP_CHANNELS_JSON`, run E2E simulation + full Docker tests, and update docs to `IMPLEMENTED` | 25m | 35m | 15m | **75m (1.25h)** | Must Have |
