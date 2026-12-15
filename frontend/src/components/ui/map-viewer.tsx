@@ -456,12 +456,12 @@ export default function MapViewer({
         {markers.map((marker, index) => {
           let icon;
           if (marker.type === "site") {
-            if (!marker.status) icon = icons.siteDefault;
-            else if (marker.status === "A") icon = icons.siteA;
+            if (marker.status === "A") icon = icons.siteA;
             else if (marker.status === "B") icon = icons.siteB;
             else if (marker.status === "C") icon = icons.siteC;
             else if (marker.status === "D") icon = icons.siteD;
-            else icon = icons.siteE;
+            else if (marker.status === "E") icon = icons.siteE;
+            else icon = icons.siteDefault;
           } else {
             if (marker.status === "Critical") icon = icons.incidentCritical;
             else if (marker.status === "Elevated")

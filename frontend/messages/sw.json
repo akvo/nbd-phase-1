@@ -77,6 +77,7 @@
     "healthy": "Afya njema (A / B)",
     "atRisk": "Hatarini (C)",
     "critical": "Hatari (D / E)",
+    "noData": "Hakuna Data",
     "pollutionIncidents": "Matukio ya Uchafuzi",
     "criticalSeverity": "Ukali Mkubwa",
     "elevatedSeverity": "Ukali wa Juu",

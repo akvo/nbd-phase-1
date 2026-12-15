@@ -10,7 +10,11 @@ vi.mock("react-leaflet", () => {
     ),
     TileLayer: () => <div data-testid="tile-layer" />,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    Marker: ({ children }: any) => <div data-testid="marker">{children}</div>,
+    Marker: ({ children, icon }: any) => (
+      <div data-testid="marker" data-icon-html={icon?.html || ""}>
+        {children}
+      </div>
+    ),
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     Popup: ({ children }: any) => <div data-testid="popup">{children}</div>,
     ZoomControl: () => <div data-testid="zoom-control" />,
@@ -41,7 +45,7 @@ vi.mock("react-leaflet", () => {
 
 vi.mock("leaflet", () => {
   return {
-    divIcon: vi.fn(),
+    divIcon: vi.fn((opts) => opts),
     geoJSON: () => ({
       getBounds: vi.fn(() => "mockBounds"),
     }),
@@ -64,4 +68,34 @@ test("renders basin geometry overlay when provided", () => {
     <MapViewer center={center} zoom={13} basinGeometry={mockGeoJson} />
   );
   expect(getByTestId("geojson")).toBeInTheDocument();
+});
+
+test("renders gray default icon for UNSCORED site markers instead of critical red", () => {
+  const center: [number, number] = [0, 0];
+  const { getAllByTestId } = render(
+    <MapViewer
+      center={center}
+      zoom={13}
+      markers={[
+        {
+          position: [0, 0],
+          popupText: "Site 1 (No Data)",
+          type: "site",
+          status: "UNSCORED",
+          code: "KAG-001",
+        },
+        {
+          position: [0.1, 0.1],
+          popupText: "Site 2 (E)",
+          type: "site",
+          status: "E",
+          code: "KAG-002",
+        },
+      ]}
+    />
+  );
+  const markers = getAllByTestId("marker");
+  expect(markers[0].getAttribute("data-icon-html")).toContain("bg-slate-500");
+  expect(markers[0].getAttribute("data-icon-html")).not.toContain("bg-red-600");
+  expect(markers[1].getAttribute("data-icon-html")).toContain("bg-red-600");
 });

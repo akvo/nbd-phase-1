@@ -134,6 +134,10 @@ export function MapLegend({
             <span className="w-2.5 h-2.5 rounded-full bg-red-500" />
             <span>{t("critical")}</span>
           </div>
+          <div className="flex items-center gap-2">
+            <span className="w-2.5 h-2.5 rounded-full bg-slate-400" />
+            <span>{t("noData")}</span>
+          </div>
         </>
       )}
 
