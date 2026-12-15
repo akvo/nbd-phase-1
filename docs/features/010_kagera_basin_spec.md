@@ -23,17 +23,25 @@ To onboard the **Kagera Basin** across **three countries — Burundi (`BI`), Tan
    - Add an explicit `country` (`VARCHAR(50)`, indexed) column to both `sites` and `spatial_boundaries` (e.g., `"Burundi"`, `"Tanzania"`, `"Rwanda"`, `"Kenya"`, `"Uganda"`).
    - **No Reverse-GPS — Smart Location Collection (`resolve_location_input_mode`)**:
      - GPS reverse-geocoding is explicitly eliminated to avoid transboundary river coordinate drift and heavy polygon storage requirements.
-     - Up to **Level 2** (Region/Province → District/Commune), WhatsApp presents numbered list options filtered strictly by the channel's `basin_code` and `country` (with smart unwrapping when only 1 synthetic Level 1 root exists, preserving Kenya compatibility).
-     - Below Level 2, `resolve_location_input_mode(parent_level, child_count, threshold)` decides between a numbered list (`child_count <= WA_LOCATION_LIST_THRESHOLD`, default `10`) and **Text + Fuzzy Matching** (`child_count > threshold`, where "locations is huge").
-     - When in fuzzy mode, citizens type the location name; the backend executes a single Recursive CTE query scoped to leaf nodes (`not has_child_boundaries`, `level >= 2`) inside the selected Level 2 subtree and performs accent-insensitive, case-insensitive fuzzy matching, returning up to 5 numbered candidates (`1..5` with parent context, plus `0` to re-type).
-   - **Canonical Country Storage**:
+     - Based on the verified PR #176 (`origin/Kagera-Spatial-Assets`) cascade schema (`Country,County,Sub-County,Ward` covering GADM Levels 1–3, 2,075 valid units after excluding the single generic `Ward == "Waterbody"` placeholder while retaining `"Lake Rweru"`):
+       - `DB Level 1` (`REGION`): Country root (`"Burundi"`, `"Rwanda"`, `"Tanzania"`) — auto-unwrapped per WA channel.
+       - `DB Level 2` (`DISTRICT` / CSV `County` = GADM Level 1 Province/Region: 13 BI, 5 RW, 1 TZ) — always presented as a numbered list.
+       - `DB Level 3` (`SUB_COUNTY` / CSV `Sub-County` = GADM Level 2 Commune/District: 1–11 items per Province) — always presented as a numbered list.
+       - `DB Level 4` (`WARD` / CSV `Ward` = GADM Level 3 Colline/Sector/Ward: up to 47 items per Commune) — `resolve_location_input_mode(parent_db_level, child_count, threshold)` returns `"LIST"` when `parent_db_level < 3` (before GADM Level 2 is selected) OR `child_count <= WA_LOCATION_LIST_THRESHOLD` (default `10`), and `"FUZZY"` when `parent_db_level >= 3` AND `child_count > threshold` ("locations is huge").
+     - **Single-Child Auto-Skip**: When an intermediate boundary has `len(children) == 1` and that single child itself has children (e.g., Tanzania's single Region `Kagera` → single District `Ngara`, or Burundi's `Rutana` → single Commune), WhatsApp automatically traverses down the single-child chain, displays the breadcrumb (`"📍 Eneo: Kagera > Ngara"`), and immediately prompts the next list or fuzzy search instead of forcing redundant `"1"` replies.
+     - When in fuzzy mode, citizens type the location name; the backend executes a single Recursive CTE query scoped to leaf nodes (`not has_child_boundaries`, `level >= 2`) inside the selected Level 3 (`SUB_COUNTY` / GADM 2) subtree and performs accent-insensitive, case-insensitive fuzzy matching, returning up to 5 numbered candidates (`1..5` with parent context, plus `0` to re-type).
+   - **Canonical Country Storage & PR #176 Spatial Asset Integration**:
      - Store canonical English country names (`"Burundi"`, `"Tanzania"`, `"Rwanda"`, `"Kenya"`, `"Uganda"`) across all database tables (`sites`, `spatial_boundaries`, `form_kobo_sources`, `whatsapp_sessions`), with `normalize_country_name()` accepting case-insensitive ISO-2 aliases (`BI`, `TZ`, `RW`, `KE`, `UG`) and full names in `.env` and API query params.
+     - PR #176 (`origin/Kagera-Spatial-Assets`, to be merged to `main` on GitHub before starting Wave 1) supplies:
+       - `kagera.geojson`: 4 River `MultiPolygon` features (`Ruvubu`, `Nyabarongo`, `Akagera`, `Akanyaru`).
+       - `kagera_sites.csv`: 8 monitoring sites (Burundi [2], Rwanda [4], Tanzania [2]), reading `County` (CSV header typo for Country) into `Site.country`, assigning sequential codes `NBD-KAG-001`–`NBD-KAG-008`, and auto-snapping each `(Long, Lat)` point to its nearest river `MultiPolygon` via `Shapely.distance` (`Akanyaru`: `Site 2 Bu`, `Site 4 Bu`, `Site 3 Rw`; `Nyabarongo`: `Site 1 Rw`; `Akagera`: `Site 4 Rw`, `Site 5 Rw`, `Site 1 TZ`; `Ruvubu`: `Site 2 TZ`).
+       - `kagera-admin-level3.csv` + `.geojson`: Dissolved (`shapely.ops.unary_union`) to produce `KAGERA` `Basin.geom` (`kagera-basin.geojson`), plus topology-preserving web-optimized GeoJSONs (`simplify(0.0005, preserve_topology=True)` + 5-decimal rounding) in `/frontend/public/spatial/` (`kagera-waterbodies.geojson`, `kagera-wards.geojson`) while keeping raw Joy assets untouched in `/backend/app/seeds/spatial/`.
 
 > [!IMPORTANT]
 > **Open Items / Pending External Confirmation (`NEED_FURTHER_DISCUSSION`)**:
 > 1. **Kagera Master Form River Sampling Schema & Scoring**: Exact questions and whether Kagera uses the same parameters as `Monthly Wetland Sampling` (pH, DO, temp, ecological → A–E scoring) or a custom River schema must be confirmed with Joy (`NEED_FURTHER_DISCUSSION`). Wave 1 implements the form-agnostic 3-to-1 Kobo mapping engine without blocking on the final questionnaire.
-> 2. **Spatial Assets Delivery**: Basin, river, site GeoJSONs, and 3-country administrative cascade CSV/GeoJSON files are pending delivery from Joy (Asana task `1221223347480800`). Wave 2 will ingest these assets upon arrival.
-> 3. **Rwanda WhatsApp Language**: Final confirmation of Kinyarwanda (`rw`) vs. an alternative default language for the Rwanda WA number is still pending; configuration is externalized via `WHATSAPP_CHANNELS_JSON` so it can be switched without code changes.
+> 2. **PR #176 GitHub Merge Prerequisite**: Merge PR #176 (`origin/Kagera-Spatial-Assets`) into `main` on GitHub before branching for Wave 1 so spatial assets are already in place for `TASK-07`.
+> 3. **Rwanda WhatsApp Language & 3 Twilio Numbers**: Final confirmation of Kinyarwanda (`rw`) vs. an alternative default language for Rwanda and provisioning of the 3 Twilio numbers (`Burundi`, `Tanzania`, `Rwanda`); configuration is externalized via `WHATSAPP_CHANNELS_JSON` so it can be switched without code changes.
 
 ---
 
@@ -51,7 +59,7 @@ To onboard the **Kagera Basin** across **three countries — Burundi (`BI`), Tan
 ### Technical Acceptance Criteria (TAC)
 - [ ] **TAC-1**: Alembic migrations add `wetlands.waterbody_type`, widen `wetlands.geom` to `GEOMETRY`, add `sites.country` and `spatial_boundaries.country`, create `form_kobo_sources` (with optional `basin_id`), backfill `whatsapp_sessions.channel_number`, and enforce `UniqueConstraint("phone_number", "channel_number")` plus `whatsapp_sessions.country` with zero data loss.
 - [ ] **TAC-2**: `WhatsAppSession` lookup is scoped by `(phone_number, channel_number)`. Outbound Twilio replies use the exact `To` channel number received in the webhook payload, rate-limited per `from_number`. When `WHATSAPP_CHANNELS_JSON` is configured and an inbound `To` number is unknown, the webhook fails closed (logs a warning and returns `200` empty TwiML without routing to Kenya or replying).
-- [ ] **TAC-3**: `get_root_boundaries(db, basin_codes, country)` dynamically unwraps single synthetic Level 1 roots (preserving Kenya Level 2 entry) while starting at Level 1 when multiple Level 1 provinces exist (BI/TZ/RW). `resolve_location_input_mode(parent_level, child_count, threshold)` deterministically returns `"LIST"` when `parent_level < 2` or `child_count <= threshold`, and `"FUZZY"` when `parent_level >= 2` and `child_count > threshold`.
+- [ ] **TAC-3**: `get_root_boundaries(db, basin_codes, country)` dynamically unwraps single synthetic Level 1 roots (preserving Kenya `level == 2` entry as well as unwrapping Kagera country root `level == 1` to GADM-1 `level == 2`). WhatsApp auto-skips intermediate nodes having a single child that itself has children (displaying breadcrumb context). `resolve_location_input_mode(parent_db_level, child_count, threshold)` deterministically returns `"LIST"` when `parent_db_level < 3` or `child_count <= threshold`, and `"FUZZY"` when `parent_db_level >= 3` and `child_count > threshold`.
 - [ ] **TAC-4**: Leaf boundary validation in both `/backend/app/services/whatsapp_service.py` and `/backend/app/routers/submission_router.py` uses dynamic leaf-node checks (`not has_child_boundaries` and `level >= 2`) to support both 3-level and 4-level hierarchies. Fuzzy location search uses a single Recursive CTE round-trip, strips diacritics (`unicodedata.normalize("NFKD", ...)`), limits query length (`<= 100` chars), uses parameterized SQLAlchemy queries, and searches only descendants of the selected Level 2 boundary matching `country`.
 - [ ] **TAC-5**: `_sync_kobo_submissions_core()` matches `FormKoboSource.kobo_asset_id == uid` (and `Form.kobo_asset_id == uid`) **before** `_apply_env_filter(form_name)` (applying optional `field_map` key remapping), keeps `SyncWatermark` per `kobo_asset_id`, prefers `source.basin_id` over `default_basin`, and quarantines `CITIZEN_SCIENTIST` (`type == 2`) submissions missing a valid `site_id` into `DeadLetter` instead of defaulting to `MARA`.
 - [ ] **TAC-6**: CRUD endpoints `/api/v1/forms/{form_id}/kobo-sources` are guarded by `RoleChecker(["Admin"])` and validate unique `kobo_asset_id`.
@@ -163,9 +171,9 @@ flowchart LR
 - Update `get_root_boundaries(db, basin_codes=None, country=None)`:
   - Queries `level == 1` boundaries filtered by `basin_codes` and `country` (`func.lower(SpatialBoundary.country) == func.lower(country)`).
   - If `len(level1) == 1` (Kenya's single synthetic root `"Mara Region"` / `"Sio-Siteko Region"`), automatically unwraps and returns its `level == 2` children (preserving Kenya backward compatibility); if `len(level1) > 1` (BI/TZ/RW multi-province structure), returns `level == 1` boundaries first.
-- Add `resolve_location_input_mode(parent_level: int, child_count: int, threshold: int = 10) -> str`:
-  - Returns `"LIST"` if `parent_level < 2` or `child_count <= threshold`.
-  - Returns `"FUZZY"` if `parent_level >= 2` and `child_count > threshold`.
+- Add `resolve_location_input_mode(parent_db_level: int, child_count: int, threshold: int = 10) -> str`:
+  - Returns `"LIST"` if `parent_db_level < 3` (still selecting GADM-1 Province or GADM-2 Commune/District) or `child_count <= threshold`.
+  - Returns `"FUZZY"` if `parent_db_level >= 3` (GADM-2 selected) and `child_count > threshold`.
 - Add `fuzzy_search_leaf_boundaries(db, parent_id, query_text, country=None, limit=5)`:
   - Executes a **single PostgreSQL Recursive CTE** (`WITH RECURSIVE subtree AS (...)`) to fetch leaf descendants (`not has_child_boundaries` and `level >= 2`) and their immediate parent names in 1 DB round-trip (zero N+1 queries).
   - Normalizes both query and candidate names (strip diacritics via `unicodedata.normalize("NFKD", ...)` + lowercase + trim; truncate input query to 100 chars).
@@ -255,11 +263,11 @@ flowchart LR
 
 ## 7. Vibe Coding Estimation ⏱️
 
-> Executed in two waves so core platform capabilities (**Wave 1**) ship immediately while waiting for Joy's GeoJSON & cascade assets (**Wave 2**). No single task exceeds 4 hours.
-- **Confidence Level**: High (Wave 1) / Medium (Wave 2 — depends on Joy's GeoJSON/cascade schema & River question confirmation)
-- **Dependencies**: Asana spatial assets (`1221223347480800`), Master Form River questions confirmation, Rwanda WA language confirmation.
+> Executed in two waves: **Wave 1** now includes **TASK-07** (spatial seeding & web-optimized GeoJSONs using PR #176 assets once merged to `main`), while **Wave 2** focuses on finalizing the Kagera Master Form, 3 country Kobo forms, and E2E go-live. No single task exceeds 4 hours.
+- **Confidence Level**: High (Wave 1, including spatial seeding from PR #176) / Medium (Wave 2 — depends on Master Form River questions confirmation & Rwanda WA language)
+- **Dependencies**: Merge PR #176 (`origin/Kagera-Spatial-Assets`) on GitHub before Wave 1, Master Form River questions confirmation, Rwanda WA language & 3 Twilio numbers confirmation.
 
-### Wave 1 — Platform Readiness & Core Multi-Country Engine (Ready Now)
+### Wave 1 — Platform Readiness, Core Multi-Country Engine & Spatial Seeding (Ready After PR #176 Merge)
 
 | Task ID | Component & Description | Vibe Coding (Dev) | Automated Testing | QA & Review | Total Est. Time | Priority |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
@@ -267,13 +275,13 @@ flowchart LR
 | **TASK-02** | **Kobo 3-to-1 Master Form Engine**: `FormKoboSource` CRUD API (`/forms/{id}/kobo-sources`), seeder support, `kobo.py` multi-asset sync + `field_map`, and country/basin-filtered XLSForm & Cascade CSV export | 50m | 35m | 20m | **105m (1.75h)** | Must Have |
 | **TASK-03** | **Multi-Number WA Routing & Auto-Language**: `WHATSAPP_CHANNELS_JSON` config, `(phone, channel)` session isolation, dynamic `From` reply number, auto-language skip to `DATA_TERMS` + `LANG` keyword | 45m | 30m | 15m | **90m (1.5h)** | Must Have |
 | **TASK-04** | **Multilingual Bot & XLSForm Pack (`fr`, `sw`, `rw`)**: Extract WA bot prompts into `translation.py` (`en`, `sw`, `fr`, `rw`) + add `rw` (`Kinyarwanda (rw)`) to `form_export.py` | 35m | 20m | 15m | **70m (1.2h)** | Must Have |
-| **TASK-05** | **Smart WA Location Engine (List vs. Fuzzy)**: `resolve_location_input_mode()` (`<=10` list vs `>10` fuzzy), accent-insensitive subtree `fuzzy_search_leaf_boundaries()`, and Top-5 pick UX in `whatsapp_service.py` | 50m | 40m | 20m | **110m (1.8h)** | Must Have |
+| **TASK-05** | **Smart WA Location Engine (List vs. Fuzzy + Auto-Skip)**: `resolve_location_input_mode()` (`parent_db_level < 3` or `<=10` list vs `>10` fuzzy), single-child auto-skip breadcrumb, accent-insensitive Recursive CTE fuzzy search, and Top-5 pick UX | 50m | 40m | 20m | **110m (1.8h)** | Must Have |
 | **TASK-06** | **Frontend Dynamic Multi-Basin, Country Filter & Admin UI**: Remove hardcoded `MARA`/`SIO` ternaries in `page.tsx`, add `Country` filter, dynamic `"Rivers"` label, Site country options, and Admin Kobo Sources modal | 60m | 35m | 20m | **115m (1.9h)** | Must Have |
+| **TASK-07** | **Ingest & Seed Kagera Spatial Assets (PR #176)**: Dissolve `kagera-basin.geojson`, seed 4 Rivers (`waterbody_type="RIVER"`), auto-snap `NBD-KAG-001`–`008` sites with `country`, seed 2,075 admin boundaries (skip `Ward=="Waterbody"`), and generate web-optimized `/frontend/public/spatial/` GeoJSONs | 40m | 20m | 15m | **75m (1.25h)** | Must Have |
 
-### Wave 2 — Kagera Spatial Assets, Master Form Seeding & E2E (Upon Joy's Delivery)
+### Wave 2 — Kagera Master Form Seeding, 3 Country Kobo Exports & E2E Go-Live
 
 | Task ID | Component & Description | Vibe Coding (Dev) | Automated Testing | QA & Review | Total Est. Time | Priority |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
-| **TASK-07** | **Ingest Kagera GeoJSON & 3-Country Cascade**: Import basin, rivers, sites (BI/TZ/RW), and admin cascade boundaries into `spatial_seeder_helper.py` & `/frontend/public/spatial/` | 40m | 20m | 15m | **75m (1.25h)** | Must Have |
 | **TASK-08** | **Seed Kagera Master Form & 3 Country Kobo Exports**: Finalize Master Form Kagera JSON (after `NEED_FURTHER_DISCUSSION` with Joy), export 3 country XLSForms + cascades, and bind 3 `kobo_asset_id`s | 40m | 25m | 15m | **80m (1.3h)** | Must Have |
 | **TASK-09** | **E2E Multi-Country Verification & Doc Sync**: End-to-end simulation of 3 WA numbers (BI/TZ/RW), 3-to-1 Kobo sync, portal multi-country verification, and LLD/architecture map alignment | 25m | 35m | 15m | **75m (1.25h)** | Must Have |
