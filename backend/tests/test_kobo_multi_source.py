@@ -410,3 +410,40 @@ def test_export_xlsform_and_cascade_csv_country_filter(db_session: Session):
     assert "Amajyaruguru" not in labels
     assert "Site 2 Bu" in labels
     assert "Site 1 Rw" not in labels
+
+
+def test_inactive_kobo_source_skips_ingestion(db_session: Session):
+    basin = Basin(
+        code="KAGERA",
+        name="Kagera River",
+        geom=from_shape(_poly(29.5, -3.0), srid=4326),
+    )
+    db_session.add(basin)
+    form = Form(
+        name="Kagera Wetland Monitoring",
+        type=FormType.CITIZEN_SCIENTIST.value,
+    )
+    db_session.add(form)
+    db_session.flush()
+
+    inactive_src = FormKoboSource(
+        form_id=form.id,
+        kobo_asset_id="kobo-disabled-uid",
+        country="Burundi",
+        is_active=False,
+    )
+    db_session.add(inactive_src)
+    db_session.flush()
+
+    with patch("app.services.kobo.KoboService") as MockKobo:
+        inst = MockKobo.return_value
+        inst.get_forms.return_value = [
+            {
+                "uid": "kobo-disabled-uid",
+                "name": "Kagera Wetland Monitoring",
+            }
+        ]
+        res = sync_kobo_submissions(db_session)
+
+    assert res["processed_forms"] == 0
+    assert res["ingested_records"] == 0

@@ -15,6 +15,7 @@ from app.services.storage import StorageService
 from app.services.option_resolver import (
     resolve_datapoint_brief_attributes,
     resolve_datapoint_country,
+    resolve_datapoints_countries,
 )
 
 router = APIRouter(prefix="/api/v1/submissions", tags=["submissions"])
@@ -284,6 +285,7 @@ def list_submissions(
             pass
 
     # Map database models to dictionary format safely resolving answers cache
+    country_map = resolve_datapoints_countries(results, db)
     response_data = []
     for r in results:
         image_url, incident_type_name, incident_type_id, reported_location = (
@@ -320,7 +322,7 @@ def list_submissions(
                 "incident_type_name": incident_type_name,
                 "incident_type_id": incident_type_id,
                 "reported_location": reported_location,
-                "reported_country": resolve_datapoint_country(r, db),
+                "reported_country": country_map.get(r.id),
                 "answers": [] if brief else r.answers,
             }
         )

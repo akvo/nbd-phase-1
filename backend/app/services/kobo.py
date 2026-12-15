@@ -374,13 +374,15 @@ def _sync_kobo_submissions_core(db: Session) -> Dict[str, Any]:
         # (before env name filter so country-specific Kobo titles never skip)
         kobo_source = (
             db.query(FormKoboSource)
-            .filter(
-                FormKoboSource.kobo_asset_id == uid,
-                FormKoboSource.is_active.is_(True),
-            )
+            .filter(FormKoboSource.kobo_asset_id == uid)
             .first()
         )
         if kobo_source:
+            if not kobo_source.is_active:
+                logger.info(
+                    "Skipping inactive Kobo source UID: %s", uid
+                )
+                continue
             db_form = kobo_source.form
         else:
             db_form = (

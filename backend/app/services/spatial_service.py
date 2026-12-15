@@ -97,12 +97,16 @@ def advance_through_single_children(
     """Auto-skip intermediate nodes that have exactly one non-leaf child."""
     chain = [boundary]
     curr = boundary
+    visited = {str(boundary.id)}
     while True:
         children = get_child_boundaries(db, str(curr.id))
-        if len(children) == 1 and has_child_boundaries(
-            db, str(children[0].id)
+        if (
+            len(children) == 1
+            and str(children[0].id) not in visited
+            and has_child_boundaries(db, str(children[0].id))
         ):
             curr = children[0]
+            visited.add(str(curr.id))
             chain.append(curr)
             continue
         return curr, chain, children

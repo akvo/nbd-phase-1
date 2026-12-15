@@ -102,10 +102,10 @@ class WhatsAppConfig(BaseSettings):
             auto_language=False,
         )
 
-        channels = self._parse_channels()
-        if not channels:
+        if not (self.twilio_channels or "").strip():
             return legacy_cfg
 
+        channels = self._parse_channels()
         norm_to = normalize_wa_number(to_number)
         for ch in channels:
             if ch.phone_number == norm_to:

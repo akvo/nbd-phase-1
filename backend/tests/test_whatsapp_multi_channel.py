@@ -234,3 +234,10 @@ def test_lang_keyword_manual_override(db_session: Session):
         assert s.language == "en"
         assert s.state == "DATA_TERMS"
         assert mock_send.call_count == 3
+
+
+def test_malformed_twilio_channels_fails_closed(monkeypatch):
+    monkeypatch.setenv("TWILIO_CHANNELS", "INVALID_ENTRY_WITHOUT_COLONS")
+    monkeypatch.setenv("TWILIO_NUMBER", LEGACY_NUMBER)
+    cfg = get_whatsapp_config()
+    assert cfg.resolve_channel("whatsapp:+14155239999") is None

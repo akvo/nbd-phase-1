@@ -186,6 +186,10 @@ def downgrade() -> None:
     op.drop_column("sites", "country")
 
     op.execute(
+        "DELETE FROM wetlands "
+        "WHERE GeometryType(geom) NOT IN ('POLYGON', 'MULTIPOLYGON')"
+    )
+    op.execute(
         "ALTER TABLE wetlands "
         "ALTER COLUMN geom TYPE geometry(MultiPolygon, 4326) "
         "USING ST_Multi(geom)::geometry(MultiPolygon, 4326)"

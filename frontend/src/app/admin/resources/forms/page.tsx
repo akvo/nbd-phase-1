@@ -55,7 +55,8 @@ interface KoboSourceItem {
   form_id: number;
   kobo_asset_id: string;
   country: string | null;
-  default_language: string | null;
+  label: string | null;
+  is_active: boolean;
 }
 
 function formatDate(isoString: string | null): string {
@@ -83,20 +84,23 @@ export default function FormManagementPage() {
   const [koboModalForm, setKoboModalForm] = useState<Form | null>(null);
   const [koboSources, setKoboSources] = useState<KoboSourceItem[]>([]);
   const [koboLoading, setKoboLoading] = useState(false);
+  const [koboError, setKoboError] = useState("");
   const [newAssetId, setNewAssetId] = useState("");
   const [newCountry, setNewCountry] = useState("Burundi");
-  const [newLang, setNewLang] = useState("fr");
+  const [newLabel, setNewLabel] = useState("");
 
   const openKoboSourcesModal = async (form: Form) => {
     setKoboModalForm(form);
+    setKoboError("");
     setKoboLoading(true);
     try {
       const res = await apiClient.get<KoboSourceItem[]>(
         `/forms/${form.id}/kobo-sources`
       );
       setKoboSources(res.data || []);
-    } catch (err) {
-      console.error("Failed to fetch Kobo sources:", err);
+    } catch (err: unknown) {
+      const e = err as { response?: { data?: { detail?: string } } };
+      setKoboError(e.response?.data?.detail || "Failed to load Kobo sources.");
       setKoboSources([]);
     } finally {
       setKoboLoading(false);
@@ -106,6 +110,7 @@ export default function FormManagementPage() {
   const handleAddKoboSource = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!koboModalForm || !newAssetId.trim()) return;
+    setKoboError("");
     setKoboLoading(true);
     try {
       const res = await apiClient.post<KoboSourceItem>(
@@ -113,13 +118,18 @@ export default function FormManagementPage() {
         {
           kobo_asset_id: newAssetId.trim(),
           country: newCountry || null,
-          default_language: newLang || null,
+          label: newLabel.trim() || null,
+          is_active: true,
         }
       );
       setKoboSources((prev) => [...prev, res.data]);
       setNewAssetId("");
-    } catch (err) {
-      console.error("Failed to add Kobo source:", err);
+      setNewLabel("");
+    } catch (err: unknown) {
+      const error = err as { response?: { data?: { detail?: string } } };
+      setKoboError(
+        error.response?.data?.detail || "Failed to add Kobo source."
+      );
     } finally {
       setKoboLoading(false);
     }
@@ -127,14 +137,18 @@ export default function FormManagementPage() {
 
   const handleDeleteKoboSource = async (sourceId: number) => {
     if (!koboModalForm) return;
+    setKoboError("");
     setKoboLoading(true);
     try {
       await apiClient.delete(
         `/forms/${koboModalForm.id}/kobo-sources/${sourceId}`
       );
       setKoboSources((prev) => prev.filter((s) => s.id !== sourceId));
-    } catch (err) {
-      console.error("Failed to delete Kobo source:", err);
+    } catch (err: unknown) {
+      const error = err as { response?: { data?: { detail?: string } } };
+      setKoboError(
+        error.response?.data?.detail || "Failed to delete Kobo source."
+      );
     } finally {
       setKoboLoading(false);
     }
@@ -605,6 +619,11 @@ export default function FormManagementPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
+            {koboError && (
+              <div className="bg-red-50 border border-red-200 text-red-700 rounded-lg px-3 py-2 text-xs">
+                {koboError}
+              </div>
+            )}
             {koboLoading && koboSources.length === 0 ? (
               <div className="flex items-center justify-center py-6 text-slate-400">
                 <Loader2 className="w-5 h-5 animate-spin mr-2" />
@@ -626,7 +645,9 @@ export default function FormManagementPage() {
                         {src.kobo_asset_id}
                       </span>
                       <span className="ml-2 text-slate-600">
-                        {src.country || "All"} ({src.default_language || "en"})
+                        {src.country || "All"}
+                        {src.label ? ` · ${src.label}` : ""}
+                        {!src.is_active ? " (Inactive)" : ""}
                       </span>
                     </div>
                     <button
@@ -663,16 +684,13 @@ export default function FormManagementPage() {
                 <option value="Kenya">Kenya</option>
                 <option value="Uganda">Uganda</option>
               </select>
-              <select
-                value={newLang}
-                onChange={(e) => setNewLang(e.target.value)}
+              <input
+                type="text"
+                value={newLabel}
+                onChange={(e) => setNewLabel(e.target.value)}
+                placeholder="Label (optional)"
                 className="border border-slate-200 rounded-lg px-2 py-2 text-sm bg-white"
-              >
-                <option value="fr">fr</option>
-                <option value="rw">rw</option>
-                <option value="sw">sw</option>
-                <option value="en">en</option>
-              </select>
+              />
               <Button
                 type="submit"
                 disabled={koboLoading}

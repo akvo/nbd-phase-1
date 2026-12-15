@@ -378,38 +378,63 @@ def resolve_datapoint_brief_attributes(
     return image_url, incident_type_name, incident_type_id, reported_location
 
 
-def resolve_datapoint_country(
-    datapoint: Datapoint, db: Session
-) -> Optional[str]:
-    """Resolve canonical country for a datapoint from site or location_id."""
+def resolve_datapoints_countries(
+    datapoints: List[Datapoint], db: Session
+) -> dict[int, Optional[str]]:
+    """Batch-resolve canonical country for datapoints in at most 2 queries."""
     import uuid
     from app.models.form import Question
     from app.models.spatial import SpatialBoundary
     from app.models.submission import Answer
 
-    if datapoint.site and datapoint.site.country:
-        return datapoint.site.country
+    result: dict[int, Optional[str]] = {}
+    need_loc_ids: List[int] = []
+    for dp in datapoints:
+        if dp.site and dp.site.country:
+            result[dp.id] = dp.site.country
+        else:
+            need_loc_ids.append(dp.id)
 
-    loc_ans = (
-        db.query(Answer)
+    if not need_loc_ids:
+        return result
+
+    loc_rows = (
+        db.query(Answer.datapoint_id, Answer.options)
         .join(Question, Answer.question_id == Question.id)
         .filter(
-            Answer.datapoint_id == datapoint.id,
+            Answer.datapoint_id.in_(need_loc_ids),
             Question.name == "location_id",
         )
-        .first()
+        .all()
     )
-    if loc_ans and loc_ans.options:
-        loc_val = str(loc_ans.options[-1])
-        try:
-            uuid.UUID(loc_val)
-            sb = (
-                db.query(SpatialBoundary)
-                .filter(SpatialBoundary.id == loc_val)
-                .first()
-            )
-            if sb and sb.country:
-                return sb.country
-        except (ValueError, TypeError):
-            pass
-    return None
+    dp_to_sb_id: dict[int, str] = {}
+    for dp_id, opts in loc_rows:
+        if opts:
+            loc_val = str(opts[-1])
+            try:
+                uuid.UUID(loc_val)
+                dp_to_sb_id[dp_id] = loc_val
+            except (ValueError, TypeError):
+                pass
+
+    if not dp_to_sb_id:
+        return result
+
+    sb_rows = (
+        db.query(SpatialBoundary.id, SpatialBoundary.country)
+        .filter(SpatialBoundary.id.in_(list(set(dp_to_sb_id.values()))))
+        .all()
+    )
+    sb_country_map = {str(sb_id): country for sb_id, country in sb_rows}
+    for dp_id, sb_id in dp_to_sb_id.items():
+        if sb_country_map.get(sb_id):
+            result[dp_id] = sb_country_map[sb_id]
+
+    return result
+
+
+def resolve_datapoint_country(
+    datapoint: Datapoint, db: Session
+) -> Optional[str]:
+    """Resolve canonical country for a datapoint from site or location_id."""
+    return resolve_datapoints_countries([datapoint], db).get(datapoint.id)
