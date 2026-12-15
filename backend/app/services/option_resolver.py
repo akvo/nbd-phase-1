@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Optional
 import uuid
 from sqlalchemy.orm import Session
 from app.models.submission import Datapoint
@@ -376,3 +376,40 @@ def resolve_datapoint_brief_attributes(
                         reported_location = ans.name or ans.value
 
     return image_url, incident_type_name, incident_type_id, reported_location
+
+
+def resolve_datapoint_country(
+    datapoint: Datapoint, db: Session
+) -> Optional[str]:
+    """Resolve canonical country for a datapoint from site or location_id."""
+    import uuid
+    from app.models.form import Question
+    from app.models.spatial import SpatialBoundary
+    from app.models.submission import Answer
+
+    if datapoint.site and datapoint.site.country:
+        return datapoint.site.country
+
+    loc_ans = (
+        db.query(Answer)
+        .join(Question, Answer.question_id == Question.id)
+        .filter(
+            Answer.datapoint_id == datapoint.id,
+            Question.name == "location_id",
+        )
+        .first()
+    )
+    if loc_ans and loc_ans.options:
+        loc_val = str(loc_ans.options[-1])
+        try:
+            uuid.UUID(loc_val)
+            sb = (
+                db.query(SpatialBoundary)
+                .filter(SpatialBoundary.id == loc_val)
+                .first()
+            )
+            if sb and sb.country:
+                return sb.country
+        except (ValueError, TypeError):
+            pass
+    return None

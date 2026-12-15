@@ -525,8 +525,21 @@ def create_sub_county(
     "/reference/sub-counties",
     response_model=list[schemas.SpatialBoundary],
 )
-def list_all_sub_counties(db: Session = Depends(get_db)):
-    return db.query(SpatialBoundary).all()
+def list_all_sub_counties(
+    basin: Optional[str] = None,
+    country: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    from app.services.spatial_service import normalize_country_name
+
+    query = db.query(SpatialBoundary)
+    if basin:
+        query = query.join(Basin).filter(Basin.code == basin.strip().upper())
+    if country:
+        canonical = normalize_country_name(country)
+        if canonical:
+            query = query.filter(SpatialBoundary.country == canonical)
+    return query.all()
 
 
 @router.get(
