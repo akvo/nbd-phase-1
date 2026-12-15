@@ -6,10 +6,12 @@ from pydantic import (
     BaseModel,
     Field,
     field_validator,
+    model_validator,
     ConfigDict,
     computed_field,
 )
 from shapely.geometry import shape
+from app.models.spatial import WaterbodyType
 
 # Specific site code mappings to countries (e.g. Uganda transboundary sites)
 SITE_COUNTRIES = {
@@ -68,6 +70,7 @@ class WetlandBase(BaseModel):
     code: str = Field(..., max_length=50)
     basin_id: uuid.UUID
     name: str = Field(..., max_length=150)
+    waterbody_type: WaterbodyType = Field(default=WaterbodyType.WETLAND)
     geom: Dict[str, Any]
 
     @field_validator("geom", mode="before")
@@ -88,8 +91,16 @@ class WetlandBase(BaseModel):
     def validate_geom(cls, v: Dict[str, Any]) -> Dict[str, Any]:
         try:
             s = shape(v)
-            if s.geom_type not in ("Polygon", "MultiPolygon"):
-                raise ValueError("Geometry must be a Polygon or MultiPolygon")
+            if s.geom_type not in (
+                "Polygon",
+                "MultiPolygon",
+                "LineString",
+                "MultiLineString",
+            ):
+                raise ValueError(
+                    "Geometry must be a Polygon, MultiPolygon, "
+                    "LineString, or MultiLineString"
+                )
             if s.geom_type == "Polygon":
                 from shapely.geometry import MultiPolygon, mapping
 
@@ -124,6 +135,11 @@ class SiteBase(BaseModel):
         ...,
         max_length=150,
         description="Human-readable name of the monitoring site",
+    )
+    country: str | None = Field(
+        default=None,
+        max_length=50,
+        description="Canonical country name (e.g. Burundi, Tanzania, Rwanda)",
     )
     description: str | None = Field(
         default=None,
@@ -177,6 +193,11 @@ class SiteUpdate(BaseModel):
         default=None,
         max_length=150,
         description="Human-readable name of the monitoring site",
+    )
+    country: str | None = Field(
+        default=None,
+        max_length=50,
+        description="Canonical country name (e.g. Burundi, Tanzania, Rwanda)",
     )
     description: str | None = Field(
         default=None,
@@ -337,25 +358,35 @@ class SiteStatus(BaseModel):
 
 class Site(SiteBase):
     id: uuid.UUID
+    basin_code: str | None = None
     status: SiteStatus | None = None
     management_actions: list[ManagementActionResponse] = []
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
-    @computed_field
-    @property
-    def country(self) -> str:
+    @model_validator(mode="after")
+    def resolve_default_country(self) -> "Site":
+        if self.country and self.country.strip():
+            return self
         code_upper = self.code.upper()
         if code_upper in SITE_COUNTRIES:
-            return SITE_COUNTRIES[code_upper]
+            self.country = SITE_COUNTRIES[code_upper]
+            return self
         for key, country_name in COUNTRIES.items():
             if key in code_upper:
-                return country_name
-        return "Tanzania"
+                self.country = country_name
+                return self
+        self.country = "Tanzania"
+        return self
 
 
 class SpatialBoundaryBase(BaseModel):
     name: str = Field(..., max_length=100)
     level: int = Field(..., description="1=Region, 2=District, 3=Sub-county")
+    country: str | None = Field(
+        default=None,
+        max_length=50,
+        description="Canonical country name",
+    )
     parent_id: uuid.UUID | None = Field(
         default=None, description="Parent spatial boundary ID"
     )

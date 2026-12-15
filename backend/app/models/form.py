@@ -145,6 +145,38 @@ class Form(Base):
         cascade="all, delete-orphan",
         back_populates="form",
     )
+    kobo_sources = relationship(
+        "FormKoboSource",
+        cascade="all, delete-orphan",
+        back_populates="form",
+    )
+
+
+class FormKoboSource(Base):
+    __tablename__ = "form_kobo_sources"
+
+    id = Column(Integer, primary_key=True, index=True)
+    form_id = Column(
+        Integer,
+        ForeignKey("form.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    kobo_asset_id = Column(
+        String(255), unique=True, nullable=False, index=True
+    )
+    country = Column(String(50), nullable=True, index=True)
+    basin_id = Column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("basins.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    label = Column(String(255), nullable=True)
+    field_map = Column(JSONB, nullable=True)
+    is_active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    form = relationship("Form", back_populates="kobo_sources")
 
 
 class QuestionGroup(Base):

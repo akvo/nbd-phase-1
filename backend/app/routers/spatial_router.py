@@ -347,6 +347,7 @@ def create_site(
             code=site.code,
             wetland_id=site.wetland_id,
             name=site.name,
+            country=site.country,
             description=site.description,
             geom=from_shape(shape(site.geom), srid=4326),
         )
@@ -417,6 +418,9 @@ def update_site(
 
     if site.name is not None:
         db_site.name = site.name
+
+    if site.country is not None:
+        db_site.country = site.country
 
     if site.description is not None:
         db_site.description = site.description
