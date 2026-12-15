@@ -230,3 +230,130 @@ async def test_whatsapp_fuzzy_location_flow_and_retype(
         )
         assert s2.state == "CONFIRMATION"
         assert "_loc_search" not in (s2.answers or {})
+
+
+def test_advance_through_single_children_cycle_guard(db_session):
+    basin = Basin(
+        code="KAGERA_CYCLE",
+        name="Kagera Cycle",
+        geom="SRID=4326;MULTIPOLYGON(((29 -2, 30 -2, 30 -1, 29 -1, 29 -2)))",
+    )
+    db_session.add(basin)
+    db_session.flush()
+
+    a = SpatialBoundary(
+        id=str(uuid.uuid4()),
+        name="NodeA",
+        level=BoundaryLevel.DISTRICT,
+        basin_id=basin.id,
+        country="Tanzania",
+    )
+    b = SpatialBoundary(
+        id=str(uuid.uuid4()),
+        name="NodeB",
+        level=BoundaryLevel.SUB_COUNTY,
+        parent_id=a.id,
+        basin_id=basin.id,
+        country="Tanzania",
+    )
+    db_session.add_all([a, b])
+    db_session.flush()
+    a.parent_id = b.id
+    db_session.commit()
+
+    target, chain, children = advance_through_single_children(db_session, a)
+    assert target.id in {a.id, b.id}
+    assert len(chain) <= 2
+    assert len(children) == 1
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_fuzzy_no_match_and_invalid_disambiguation(
+    db_session, monkeypatch
+):
+    monkeypatch.setenv("TWILIO_CHANNELS", "TZ:sw:+14155238802")
+    _, _, kagera, ngara, _ = _seed_kagera_hierarchy(db_session)
+
+    form = Form(
+        name=FormNames.POLLUTION_REPORTING,
+        type=FormType.CITIZEN_REPORTER.value,
+        languages=["en", "sw", "fr", "rw"],
+    )
+    db_session.add(form)
+    db_session.flush()
+    grp = QuestionGroup(form_id=form.id, name="Details", order=1)
+    db_session.add(grp)
+    db_session.flush()
+    loc_q = Question(
+        form_id=form.id,
+        question_group_id=grp.id,
+        name="location_id",
+        label="Location",
+        type=QuestionType.cascade,
+        required=True,
+        order=1,
+    )
+    db_session.add(loc_q)
+    db_session.flush()
+
+    session = WhatsAppSession(
+        phone_number="+255712000222",
+        channel_number="whatsapp:+14155238802",
+        country="Tanzania",
+        language="sw",
+        state="DYNAMIC_QUESTION",
+        current_question_id=loc_q.id,
+        answers={},
+    )
+    db_session.add(session)
+    db_session.commit()
+
+    sent = []
+
+    async def fake_send(to, body, from_number=None):
+        sent.append(body)
+
+    def _msg(body: str) -> dict:
+        return {
+            "From": "whatsapp:+255712000222",
+            "To": "whatsapp:+14155238802",
+            "Body": body,
+            "NumMedia": "0",
+        }
+
+    with (
+        patch(
+            "app.services.whatsapp_service.SessionLocal",
+            return_value=db_session,
+        ),
+        patch(
+            "app.services.whatsapp_service._send_message",
+            new=AsyncMock(side_effect=fake_send),
+        ),
+    ):
+        # Enter FUZZY mode
+        await process_whatsapp_message(_msg("1"))
+
+        # No match -> stays in _loc_search with no-match prompt
+        await process_whatsapp_message(_msg("zzzzz"))
+        db_session.expire_all()
+        s = (
+            db_session.query(WhatsAppSession)
+            .filter_by(phone_number="+255712000222")
+            .one()
+        )
+        assert "_loc_search" in (s.answers or {})
+        assert s.state == "DYNAMIC_QUESTION"
+        assert "Ngara" in sent[-1] or "Hakuna" in sent[-1]
+
+        # Multiple matches -> invalid choice "99" re-prompts list
+        await process_whatsapp_message(_msg("muru"))
+        await process_whatsapp_message(_msg("99"))
+        db_session.expire_all()
+        s2 = (
+            db_session.query(WhatsAppSession)
+            .filter_by(phone_number="+255712000222")
+            .one()
+        )
+        assert s2.state == "DYNAMIC_QUESTION"
+        assert "Murusagamba" in sent[-1]

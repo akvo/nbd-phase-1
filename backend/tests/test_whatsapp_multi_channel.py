@@ -241,3 +241,45 @@ def test_malformed_twilio_channels_fails_closed(monkeypatch):
     monkeypatch.setenv("TWILIO_NUMBER", LEGACY_NUMBER)
     cfg = get_whatsapp_config()
     assert cfg.resolve_channel("whatsapp:+14155239999") is None
+
+
+def test_terms_rejection_resets_session_for_kagera_channel(
+    db_session: Session,
+):
+    with (
+        patch(
+            "app.services.whatsapp_service.SessionLocal",
+            return_value=db_session,
+        ),
+        patch(
+            "app.services.whatsapp_service._send_message",
+            new_callable=AsyncMock,
+        ) as mock_send,
+    ):
+        # Start on RW channel -> auto Kinyarwanda DATA_TERMS
+        _post_webhook(
+            {
+                "From": "whatsapp:+250780000001",
+                "To": RW_NUMBER,
+                "Body": "Muraho",
+                "NumMedia": "0",
+            }
+        )
+        # Reject terms ("2")
+        r_rej = _post_webhook(
+            {
+                "From": "whatsapp:+250780000001",
+                "To": RW_NUMBER,
+                "Body": "2",
+                "NumMedia": "0",
+            }
+        )
+        assert r_rej.status_code == 200
+        assert mock_send.call_count == 2
+
+    s = (
+        db_session.query(WhatsAppSession)
+        .filter(WhatsAppSession.phone_number == "+250780000001")
+        .first()
+    )
+    assert s is None or s.state in {"INIT", "CONSENT", "TERMS_DECLINED"}

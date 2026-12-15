@@ -1,19 +1,24 @@
 import { expect, test, vi, describe, beforeEach } from "vitest";
 
-const { mockCreate, mockGet, mockInterceptors } = vi.hoisted(() => {
-  const mockGet = vi.fn();
-  const mockInterceptors = {
-    response: {
-      use: vi.fn(),
-    },
-  };
-  // eslint-disable-next-line
-  const mockCreate = vi.fn((config?: any) => ({
-    get: mockGet,
-    interceptors: mockInterceptors,
-  }));
-  return { mockCreate, mockGet, mockInterceptors };
-});
+const { mockCreate, mockGet, mockPost, mockDelete, mockInterceptors } =
+  vi.hoisted(() => {
+    const mockGet = vi.fn();
+    const mockPost = vi.fn();
+    const mockDelete = vi.fn();
+    const mockInterceptors = {
+      response: {
+        use: vi.fn(),
+      },
+    };
+    // eslint-disable-next-line
+    const mockCreate = vi.fn((config?: any) => ({
+      get: mockGet,
+      post: mockPost,
+      delete: mockDelete,
+      interceptors: mockInterceptors,
+    }));
+    return { mockCreate, mockGet, mockPost, mockDelete, mockInterceptors };
+  });
 
 // Mock axios module
 vi.mock("axios", () => {
@@ -26,7 +31,13 @@ vi.mock("axios", () => {
 });
 
 // Import after setting up mocks
-import { apiClient, getBasins } from "../api";
+import {
+  apiClient,
+  getBasins,
+  getForm,
+  getForms,
+  getSubmissions,
+} from "../api";
 
 describe("API Client", () => {
   beforeEach(() => {
@@ -58,5 +69,35 @@ describe("API Client", () => {
 
     expect(apiClient.get).toHaveBeenCalledWith("/basins");
     expect(result).toEqual(mockData);
+  });
+
+  test("getSubmissions forwards basin_id and reported_country params", async () => {
+    mockGet.mockResolvedValue({ data: [] });
+    await getSubmissions({
+      status: "APPROVED",
+      basin_id: "kagera-uuid",
+      reported_country: "Burundi",
+    });
+    expect(mockGet).toHaveBeenCalledWith("/submissions", {
+      params: {
+        status: "APPROVED",
+        basin_id: "kagera-uuid",
+        reported_country: "Burundi",
+      },
+    });
+  });
+
+  test("getForms and getForm forward lang params", async () => {
+    mockGet.mockResolvedValue({ data: [{ id: 1, name: "Kagera" }] });
+    const forms = await getForms({ lang: "fr" });
+    expect(mockGet).toHaveBeenCalledWith("/forms", { params: { lang: "fr" } });
+    expect(forms).toEqual([{ id: 1, name: "Kagera" }]);
+
+    mockGet.mockResolvedValue({ data: { id: 1, name: "Kagera" } });
+    const form = await getForm(1, { lang: "rw" });
+    expect(mockGet).toHaveBeenCalledWith("/forms/1", {
+      params: { lang: "rw" },
+    });
+    expect(form).toEqual({ id: 1, name: "Kagera" });
   });
 });
