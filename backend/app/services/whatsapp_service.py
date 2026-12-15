@@ -33,15 +33,19 @@ from app.models.form import (
     QuestionType,
 )
 from app.models.submission import Datapoint, Answer, SubmissionStatus
+from app.services.translation import get_bot_message
 from app.models.spatial import SpatialBoundary
 from app.models.citizen import Citizen
 from app.services.storage import StorageService, build_blob_path
 from app.services.form_engine import is_question_active
 
 from app.services.spatial_service import (
-    get_root_boundaries,
-    get_child_boundaries,
+    advance_through_single_children,
+    fuzzy_search_leaf_boundaries,
     get_boundary_by_id,
+    get_child_boundaries,
+    get_root_boundaries,
+    resolve_location_input_mode,
 )
 
 
@@ -52,14 +56,18 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
-_last_send_time = 0.0
-_send_lock = asyncio.Lock()
+_last_send_times: Dict[str, float] = {}
+_send_locks: Dict[str, asyncio.Lock] = {}
 
 
-async def _send_message(phone: str, text: str) -> None:
+async def _send_message(
+    phone: str, text: str, from_number: Optional[str] = None
+) -> None:
     """Send a text message via the Twilio WhatsApp Business API."""
-    global _last_send_time
-    from app.dependencies.whatsapp_config import get_whatsapp_config
+    from app.dependencies.whatsapp_config import (
+        get_whatsapp_config,
+        normalize_wa_number,
+    )
 
     config = get_whatsapp_config()
     url = (
@@ -70,19 +78,19 @@ async def _send_message(phone: str, text: str) -> None:
     to_number = (
         f"whatsapp:{phone}" if not phone.startswith("whatsapp:") else phone
     )
-    from_number = config.from_number
-    if not from_number.startswith("whatsapp:"):
-        from_number = f"whatsapp:{from_number}"
+    sender_number = normalize_wa_number(from_number or config.from_number)
 
     payload = {
         "To": to_number,
-        "From": from_number,
+        "From": sender_number,
         "Body": text,
     }
 
-    async with _send_lock:
+    lock = _send_locks.setdefault(sender_number, asyncio.Lock())
+    async with lock:
         now = time.time()
-        elapsed = now - _last_send_time
+        last_time = _last_send_times.get(sender_number, 0.0)
+        elapsed = now - last_time
         if elapsed < 1.0:
             await asyncio.sleep(1.0 - elapsed)
 
@@ -101,7 +109,7 @@ async def _send_message(phone: str, text: str) -> None:
                     return
                 resp.raise_for_status()
         finally:
-            _last_send_time = time.time()
+            _last_send_times[sender_number] = time.time()
 
 
 async def _get_media_url(media_id: str) -> str:
@@ -176,26 +184,65 @@ def _sender_phone(payload: Dict[str, Any]) -> Optional[str]:
     return raw_from if raw_from else None
 
 
+def _receiver_channel(payload: Dict[str, Any]) -> Optional[str]:
+    raw_to = payload.get("To", "")
+    return raw_to.strip() if raw_to else None
+
+
 # ---------------------------------------------------------------------------
 # DB helpers
 # ---------------------------------------------------------------------------
 
 
-def _get_or_create_session(db: Session, phone: str) -> WhatsAppSession:
-    session = (
-        db.query(WhatsAppSession)
-        .filter(WhatsAppSession.phone_number == phone)
-        .first()
+def _get_or_create_session(
+    db: Session,
+    phone: str,
+    channel_number: Optional[str] = None,
+    country: Optional[str] = None,
+    default_language: str = "en",
+    initial_state: str = "CONSENT",
+) -> tuple[WhatsAppSession, bool]:
+    query = db.query(WhatsAppSession).filter(
+        WhatsAppSession.phone_number == phone
     )
+    if channel_number is not None:
+        session = query.filter(
+            WhatsAppSession.channel_number == channel_number
+        ).first()
+        if not session:
+            # Adopt legacy/test sessions created without channel_number
+            session = query.filter(
+                WhatsAppSession.channel_number.is_(None)
+            ).first()
+            if session:
+                session.channel_number = channel_number
+                if country and not session.country:
+                    session.country = country
+    else:
+        session = query.first()
+    created = False
     if not session:
-        session = WhatsAppSession(phone_number=phone, state="CONSENT")
+        session = WhatsAppSession(
+            phone_number=phone,
+            channel_number=channel_number,
+            country=country,
+            language=default_language,
+            state=initial_state,
+        )
         db.add(session)
         db.flush()
-    return session
+        created = True
+    return session, created
 
 
-def _fetch_subcounties(db: Session) -> List[SpatialBoundary]:
-    return get_root_boundaries(db)
+def _fetch_subcounties(
+    db: Session, country: Optional[str] = None
+) -> List[SpatialBoundary]:
+    return get_root_boundaries(db, country=country)
+
+
+def _format_terms_message(lang: str) -> str:
+    return get_bot_message("terms_prompt", lang)
 
 
 def _format_location_menu(
@@ -210,10 +257,8 @@ def _format_location_menu(
             if parent:
                 if menu_lines:
                     menu_lines.append("")
-                if lang == "sw":
-                    menu_lines.append(f"{parent.name} (Mkoa):")
-                else:
-                    menu_lines.append(f"{parent.name} (Region):")
+                region_lbl = get_bot_message("region_label", lang)
+                menu_lines.append(f"{parent.name} ({region_lbl}):")
         menu_lines.append(f"  {i}: {sc.name}")
     return "\n".join(menu_lines)
 
@@ -409,11 +454,11 @@ def _build_whatsapp_summary(
             continue
         q_label = get_translation(q.translations, lang, q.label)
         if q.type in ("image", "attachment"):
-            val_label = "Media Uploaded" if lang == "en" else "Picha Imepakiwa"
+            val_label = get_bot_message("media_uploaded", lang)
             if val == "UPLOAD_FAILED":
-                val_label = "Failed" if lang == "en" else "Haikufaulu"
+                val_label = get_bot_message("media_failed", lang)
             elif val == "SKIPPED":
-                val_label = "Skipped" if lang == "en" else "Imerukwa"
+                val_label = get_bot_message("media_skipped", lang)
         elif q.type == "option":
             opt = (
                 db.query(Option)
@@ -434,9 +479,9 @@ def _build_whatsapp_summary(
             val_label = sb.name if sb else str(val)
         else:
             if val == "SKIPPED":
-                val_label = "Skipped" if lang == "en" else "Imerukwa"
+                val_label = get_bot_message("media_skipped", lang)
             elif not val:
-                val_label = "None" if lang == "en" else "Hakuna"
+                val_label = get_bot_message("none_value", lang)
             else:
                 val_label = str(val)
 
@@ -472,9 +517,35 @@ async def process_whatsapp_message(payload: Dict[str, Any]) -> None:
 
     msg_type = msg.get("type")
 
+    from app.dependencies.whatsapp_config import get_whatsapp_config
+
+    config = get_whatsapp_config()
+    channel = config.resolve_channel(_receiver_channel(payload))
+    if channel is None:
+        logger.warning(
+            "Ignoring webhook for unregistered WhatsApp channel: %s",
+            _receiver_channel(payload),
+        )
+        return
+
+    from_num = channel.phone_number
+
     db: Session = SessionLocal()
     try:
-        session = _get_or_create_session(db, phone)
+        init_state = (
+            "DATA_TERMS"
+            if (channel.auto_language and channel.default_language)
+            else "CONSENT"
+        )
+        init_lang = channel.default_language or "en"
+        session, is_new = _get_or_create_session(
+            db,
+            phone,
+            channel_number=from_num,
+            country=channel.country,
+            default_language=init_lang,
+            initial_state=init_state,
+        )
         state = session.state
 
         # Fetch form configuration snapshot
@@ -517,47 +588,41 @@ async def process_whatsapp_message(payload: Dict[str, Any]) -> None:
         session_answers = session.answers or {}
 
         # ------------------------------------------------------------------
+        # Auto-language first contact: immediately send Data Terms
+        # ------------------------------------------------------------------
+        if is_new and state == "DATA_TERMS":
+            db.commit()
+            terms_msg = _format_terms_message(session.language)
+            await _send_message(phone, terms_msg, from_number=from_num)
+            return
+
+        # ------------------------------------------------------------------
         # STATE: CONSENT
         # ------------------------------------------------------------------
         if state == "CONSENT":
             text_body = (msg.get("text") or {}).get("body", "").strip()
-            welcome_msg = (
-                "Welcome to NBD Wetland Watch \U0001f30a / "
-                "Chagua lugha yako:\n\n"
-                "Reply *1* for English\n"
-                "Reply *2* kwa Kiswahili"
+            welcome_msg = get_bot_message(
+                "welcome_lang_menu", session.language or "en"
             )
             if not text_body:
-                await _send_message(phone, welcome_msg)
+                await _send_message(phone, welcome_msg, from_number=from_num)
                 return
-            if text_body in ("1", "2"):
+            lang_choice_map = {
+                "1": "en",
+                "2": "sw",
+                "3": "fr",
+                "4": "rw",
+            }
+            if text_body in lang_choice_map:
                 # Save language preference
-                session.language = "sw" if text_body == "2" else "en"
+                session.language = lang_choice_map[text_body]
                 session.state = "DATA_TERMS"
                 db.commit()
 
-                if session.language == "sw":
-                    terms_msg = (
-                        "Karibu kwenye NBD Wetland Watch \U0001f30a\n\n"
-                        "Jukwaa hili linakusanya taarifa za matukio "
-                        "ya mazingira. "
-                        "Ripoti yako inahifadhiwa bila jina na matumizi "
-                        "ya data yamezuiliwa kwa mipango ya ufuatiliaji.\n\n"
-                        "Jibu *1* kukubali masharti na kuanza kuripoti.\n"
-                        "Jibu *2* kukataa."
-                    )
-                else:
-                    terms_msg = (
-                        "Welcome to NBD Wetland Watch \U0001f30a\n\n"
-                        "This platform collects environmental incident "
-                        "reports. Your report is saved anonymously and "
-                        "data usage is restricted to monitoring programs.\n\n"
-                        "Reply *1* to accept terms and start reporting.\n"
-                        "Reply *2* to decline."
-                    )
-                await _send_message(phone, terms_msg)
+                terms_msg = _format_terms_message(session.language)
+                await _send_message(phone, terms_msg, from_number=from_num)
             else:
-                await _send_message(phone, welcome_msg)
+                await _send_message(phone, welcome_msg, from_number=from_num)
             return
 
         # ------------------------------------------------------------------
@@ -565,6 +630,19 @@ async def process_whatsapp_message(payload: Dict[str, Any]) -> None:
         # ------------------------------------------------------------------
         if state == "DATA_TERMS":
             text_body = (msg.get("text") or {}).get("body", "").strip()
+            if text_body.upper() == "LANG":
+                session.state = "CONSENT"
+                db.commit()
+                welcome_msg = (
+                    "Welcome to NBD Wetland Watch \U0001f30a / "
+                    "Chagua lugha yako:\n\n"
+                    "Reply *1* for English\n"
+                    "Reply *2* kwa Kiswahili\n"
+                    "Reply *3* pour Français\n"
+                    "Reply *4* mu Kinyarwanda"
+                )
+                await _send_message(phone, welcome_msg, from_number=from_num)
+                return
             lang = session.language
             if text_body == "1":
                 # Accepted — move to dynamic questions
@@ -576,11 +654,8 @@ async def process_whatsapp_message(payload: Dict[str, Any]) -> None:
                     active_questions, session_answers, None
                 )
                 if not first_q:
-                    if lang == "sw":
-                        thank_msg = "\u2705 Asante! Ripoti yako imepokelewa na NBD Wetland Watch."  # noqa
-                    else:
-                        thank_msg = "\u2705 Thank you! Your report has been received by NBD Wetland Watch."  # noqa
-                    await _send_message(phone, thank_msg)
+                    thank_msg = get_bot_message("thank_you", lang)
+                    await _send_message(phone, thank_msg, from_number=from_num)
                     db.delete(session)
                     db.commit()
                     return
@@ -590,38 +665,22 @@ async def process_whatsapp_message(payload: Dict[str, Any]) -> None:
                 db.commit()
 
                 # Prompt first question
-                await _prompt_question(phone, first_q, lang, db)
+                await _prompt_question(
+                    phone,
+                    first_q,
+                    lang,
+                    db,
+                    from_number=from_num,
+                    country=session.country,
+                )
             elif text_body == "2":
-                if lang == "sw":
-                    decline_msg = "Ni lazima ukubali masharti ya data ili kuwasilisha ripoti. Tuma ujumbe wowote ili kuanza tena."  # noqa: E501
-                else:
-                    decline_msg = (
-                        "You must accept the data terms to submit a report. "
-                        "Send any message to start again."
-                    )
-                await _send_message(phone, decline_msg)
+                decline_msg = get_bot_message("terms_declined", lang)
+                await _send_message(phone, decline_msg, from_number=from_num)
                 db.delete(session)
                 db.commit()
             else:
-                if lang == "sw":
-                    terms_msg = (
-                        "Karibu kwenye NBD Wetland Watch \U0001f30a\n\n"
-                        "Jukwaa hili linakusanya taarifa za matukio ya mazingira. "  # noqa: E501
-                        "Ripoti yako inahifadhiwa bila jina na matumizi ya data yamezuiliwa "  # noqa: E501
-                        "kwa mipango ya ufuatiliaji.\n\n"
-                        "Jibu *1* kukubali masharti na kuanza kuripoti.\n"
-                        "Jibu *2* kukataa."
-                    )
-                else:
-                    terms_msg = (
-                        "Welcome to NBD Wetland Watch \U0001f30a\n\n"
-                        "This platform collects environmental incident "
-                        "reports. Your report is saved anonymously and "
-                        "data usage is restricted to monitoring programs.\n\n"
-                        "Reply *1* to accept terms and start reporting.\n"
-                        "Reply *2* to decline."
-                    )
-                await _send_message(phone, terms_msg)
+                terms_msg = _format_terms_message(lang)
+                await _send_message(phone, terms_msg, from_number=from_num)
             return
 
         # ------------------------------------------------------------------
@@ -648,100 +707,234 @@ async def process_whatsapp_message(payload: Dict[str, Any]) -> None:
 
             if curr_q.type == "cascade":
                 # Dynamic spatial boundary hierarchy traversal
-                # (leaf-node detection)
+                # (auto-skip single-child nodes + List vs. Fuzzy)
                 text_body = (msg.get("text") or {}).get("body", "").strip()
-                selected_ids = (
-                    session.location.split("|") if session.location else []
-                )
+                loc_search = session_answers.get("_loc_search")
 
-                if not selected_ids:
-                    # Level 2 (County / District) root options
-                    options = _fetch_subcounties(db)
-                    parent_boundary = None
-                else:
-                    current_parent_id = selected_ids[-1]
-                    parent_boundary = get_boundary_by_id(db, current_parent_id)
-                    options = (
-                        get_child_boundaries(db, str(parent_boundary.id))
-                        if parent_boundary
-                        else []
-                    )
+                if isinstance(loc_search, dict):
+                    from sqlalchemy.orm.attributes import flag_modified
 
-                try:
-                    idx = int(text_body) - 1
-                    if idx < 0 or idx >= len(options):
-                        raise ValueError()
-                    chosen_boundary = options[idx]
-                except (ValueError, TypeError):
-                    if not parent_boundary:
-                        menu = _format_location_menu(options, lang)
-                        sub_prompt = menu
+                    search_mode = loc_search.get("mode")
+                    parent_id = str(loc_search.get("parent_id", ""))
+                    parent_name = loc_search.get("parent_name", "")
+
+                    if search_mode == "awaiting_pick":
+                        candidates = loc_search.get("candidates") or []
+                        if text_body == "0":
+                            loc_search["mode"] = "awaiting_query"
+                            loc_search["candidates"] = []
+                            session.answers = session_answers
+                            flag_modified(session, "answers")
+                            db.commit()
+                            await _send_message(
+                                phone,
+                                get_bot_message(
+                                    "fuzzy_prompt", lang, parent=parent_name
+                                ),
+                                from_number=from_num,
+                            )
+                            return
+
+                        try:
+                            idx = int(text_body) - 1
+                            if idx < 0 or idx >= len(candidates):
+                                raise ValueError()
+                            parsed_val = str(candidates[idx]["id"])
+                            session_answers.pop("_loc_search", None)
+                            valid = True
+                        except (ValueError, TypeError):
+                            match_lines = [
+                                f"  {i}: {c['name']}"
+                                + (f" ({c['parent']})" if c.get("parent") else "")  # noqa: E501
+                                for i, c in enumerate(candidates, 1)
+                            ]
+                            match_lines.append(
+                                get_bot_message("fuzzy_retype_option", lang)
+                            )
+                            pick_msg = get_bot_message(
+                                "fuzzy_pick_header",
+                                lang,
+                                matches="\n".join(match_lines),
+                            )
+                            await _send_message(
+                                phone,
+                                get_bot_message(
+                                    "invalid_number_prompt",
+                                    lang,
+                                    menu=pick_msg,
+                                ),
+                                from_number=from_num,
+                            )
+                            return
                     else:
-                        menu_lines = [
-                            f"  {i}: {o.name}"
-                            for i, o in enumerate(options, 1)
+                        matches = fuzzy_search_leaf_boundaries(
+                            db, parent_id, text_body, limit=5
+                        )
+                        if not matches:
+                            await _send_message(
+                                phone,
+                                get_bot_message(
+                                    "fuzzy_no_match",
+                                    lang,
+                                    query=text_body[:100],
+                                ),
+                                from_number=from_num,
+                            )
+                            return
+
+                        candidates = [
+                            {
+                                "id": str(m.id),
+                                "name": m.name,
+                                "parent": m.parent.name if m.parent else "",
+                            }
+                            for m in matches
                         ]
-                        menu = "\n".join(menu_lines)
-                        p_name = parent_boundary.name
-                        sub_prompt = (
-                            f"Chagua eneo chini ya {p_name}:\n\n{menu}"
-                            if lang == "sw"
-                            else f"Choose location under {p_name}:\n\n{menu}"
+                        match_lines = [
+                            f"  {i}: {c['name']}"
+                            + (f" ({c['parent']})" if c.get("parent") else "")
+                            for i, c in enumerate(candidates, 1)
+                        ]
+                        match_lines.append(
+                            get_bot_message("fuzzy_retype_option", lang)
                         )
-
-                    prompt = (
-                        f"Tafadhali jibu kwa nambari sahihi.\n\n{sub_prompt}"
-                        if lang == "sw"
-                        else f"Please reply with a valid number.\n\n{sub_prompt}"  # noqa
-                    )
-                    await _send_message(phone, prompt)
-                    return
-
-                # Check if chosen_boundary has dynamic child boundaries
-                children = get_child_boundaries(db, str(chosen_boundary.id))
-
-                if children:
-                    # Advance session location path and prompt for children
-                    new_path = (
-                        f"{session.location}|{chosen_boundary.id}"
-                        if session.location
-                        else str(chosen_boundary.id)
-                    )
-                    session.location = new_path
-                    db.commit()
-
-                    menu_lines = [
-                        f"  {i}: {ch.name}" for i, ch in enumerate(children, 1)
-                    ]
-                    menu = "\n".join(menu_lines)
-                    cb_name = chosen_boundary.name
-                    prompt = (
-                        f"Chagua eneo chini ya {cb_name}:\n\n{menu}"
-                        if lang == "sw"
-                        else f"Choose location under {cb_name}:\n\n{menu}"
-                    )
-                    await _send_message(phone, prompt)
-                    return
-                else:
-                    # Leaf node reached (no child boundaries exist)
-                    from app.models.spatial import BoundaryLevel
-
-                    if chosen_boundary.level < BoundaryLevel.WARD:
-                        cb_name = chosen_boundary.name
-                        err_prompt = (
-                            f"Eneo lazima liwe katika ngazi ya Wodi. "
-                            f"Hakuna wodi zilizopatikana chini ya {cb_name}. "
-                            "Tafadhali wasiliana na msimamizi."
-                            if lang == "sw"
-                            else f"Location must be specified at the Ward "
-                            f"level (Level 4). No wards found under "
-                            f"{cb_name}. Please contact support."
+                        loc_search["mode"] = "awaiting_pick"
+                        loc_search["candidates"] = candidates
+                        session.answers = session_answers
+                        flag_modified(session, "answers")
+                        db.commit()
+                        await _send_message(
+                            phone,
+                            get_bot_message(
+                                "fuzzy_pick_header",
+                                lang,
+                                matches="\n".join(match_lines),
+                            ),
+                            from_number=from_num,
                         )
-                        await _send_message(phone, err_prompt)
                         return
 
-                    parsed_val = str(chosen_boundary.id)
-                    valid = True
+                if not valid:
+                    selected_ids = (
+                        session.location.split("|") if session.location else []
+                    )
+
+                    if not selected_ids:
+                        options = _fetch_subcounties(
+                            db, country=session.country
+                        )
+                        parent_boundary = None
+                    else:
+                        current_parent_id = selected_ids[-1]
+                        parent_boundary = get_boundary_by_id(
+                            db, current_parent_id
+                        )
+                        options = (
+                            get_child_boundaries(db, str(parent_boundary.id))
+                            if parent_boundary
+                            else []
+                        )
+
+                    try:
+                        idx = int(text_body) - 1
+                        if idx < 0 or idx >= len(options):
+                            raise ValueError()
+                        chosen_boundary = options[idx]
+                    except (ValueError, TypeError):
+                        if not parent_boundary:
+                            menu = _format_location_menu(options, lang)
+                            sub_prompt = menu
+                        else:
+                            menu_lines = [
+                                f"  {i}: {o.name}"
+                                for i, o in enumerate(options, 1)
+                            ]
+                            menu = "\n".join(menu_lines)
+                            p_name = parent_boundary.name
+                            sub_prompt = get_bot_message(
+                                "choose_location_under",
+                                lang,
+                                parent=p_name,
+                                menu=menu,
+                            )
+
+                        prompt = get_bot_message(
+                            "invalid_number_prompt", lang, menu=sub_prompt
+                        )
+                        await _send_message(
+                            phone, prompt, from_number=from_num
+                        )
+                        return
+
+                    target, skipped_chain, children = (
+                        advance_through_single_children(db, chosen_boundary)
+                    )
+
+                    if children:
+                        new_ids = selected_ids + [
+                            str(b.id) for b in skipped_chain
+                        ]
+                        session.location = "|".join(new_ids)
+                        breadcrumb = " > ".join(
+                            b.name for b in skipped_chain
+                        )
+                        threshold = config.wa_location_list_threshold
+                        mode = resolve_location_input_mode(
+                            target.level, len(children), threshold=threshold
+                        )
+                        if mode == "FUZZY":
+                            from sqlalchemy.orm.attributes import flag_modified
+
+                            session_answers["_loc_search"] = {
+                                "mode": "awaiting_query",
+                                "parent_id": str(target.id),
+                                "parent_name": target.name,
+                                "candidates": [],
+                            }
+                            session.answers = session_answers
+                            flag_modified(session, "answers")
+                            db.commit()
+                            await _send_message(
+                                phone,
+                                get_bot_message(
+                                    "fuzzy_prompt", lang, parent=breadcrumb
+                                ),
+                                from_number=from_num,
+                            )
+                            return
+
+                        db.commit()
+                        menu_lines = [
+                            f"  {i}: {ch.name}"
+                            for i, ch in enumerate(children, 1)
+                        ]
+                        menu = "\n".join(menu_lines)
+                        prompt = get_bot_message(
+                            "choose_location_under",
+                            lang,
+                            parent=breadcrumb,
+                            menu=menu,
+                        )
+                        await _send_message(
+                            phone, prompt, from_number=from_num
+                        )
+                        return
+                    else:
+                        from app.models.spatial import BoundaryLevel
+
+                        if target.level < BoundaryLevel.DISTRICT:
+                            err_prompt = get_bot_message(
+                                "ward_missing_error",
+                                lang,
+                                parent=target.name,
+                            )
+                            await _send_message(
+                                phone, err_prompt, from_number=from_num
+                            )
+                            return
+
+                        parsed_val = str(target.id)
+                        valid = True
 
             elif curr_q.type == "option":
                 text_body = (msg.get("text") or {}).get("body", "").strip()
@@ -763,12 +956,10 @@ async def process_whatsapp_message(payload: Dict[str, Any]) -> None:
                         f"{i}: {get_translation(o.translations, lang, o.label)}"  # noqa
                         for i, o in enumerate(options, 1)
                     )
-                    prompt = (
-                        f"Tafadhali jibu kwa nambari sahihi.\n\n{menu}"
-                        if lang == "sw"
-                        else f"Please reply with a valid number.\n\n{menu}"
+                    prompt = get_bot_message(
+                        "invalid_number_prompt", lang, menu=menu
                     )
-                    await _send_message(phone, prompt)
+                    await _send_message(phone, prompt, from_number=from_num)
                     return
 
             elif curr_q.type in ("image", "attachment"):
@@ -806,12 +997,10 @@ async def process_whatsapp_message(payload: Dict[str, Any]) -> None:
                         parsed_val = "SKIPPED"
                         valid = True
                     else:
-                        prompt = (
-                            "Tafadhali tuma picha/video au jibu *skip*."
-                            if lang == "sw"
-                            else "Please send a photo/video or reply *skip*."
+                        prompt = get_bot_message("media_or_skip", lang)
+                        await _send_message(
+                            phone, prompt, from_number=from_num
                         )
-                        await _send_message(phone, prompt)
                         return
                 else:
                     # Unsupported message type (sticker, location, etc.)
@@ -819,12 +1008,10 @@ async def process_whatsapp_message(payload: Dict[str, Any]) -> None:
                         parsed_val = "SKIPPED"
                         valid = True
                     else:
-                        prompt = (
-                            "Tafadhali tuma picha/video au jibu *skip*."
-                            if lang == "sw"
-                            else "Please send a photo/video or reply *skip*."
+                        prompt = get_bot_message("media_or_skip", lang)
+                        await _send_message(
+                            phone, prompt, from_number=from_num
                         )
-                        await _send_message(phone, prompt)
                         return
 
             else:
@@ -857,7 +1044,14 @@ async def process_whatsapp_message(payload: Dict[str, Any]) -> None:
                 if next_q:
                     session.current_question_id = next_q.id
                     db.commit()
-                    await _prompt_question(phone, next_q, lang, db)
+                    await _prompt_question(
+                        phone,
+                        next_q,
+                        lang,
+                        db,
+                        from_number=from_num,
+                        country=session.country,
+                    )
                 else:
                     # All completed!
                     # Set state to CONFIRMATION and prompt review
@@ -867,21 +1061,12 @@ async def process_whatsapp_message(payload: Dict[str, Any]) -> None:
                     summary = _build_whatsapp_summary(
                         db, active_questions, session_answers, lang
                     )
-                    if lang == "sw":
-                        confirm_msg = (
-                            "Tafadhali hakikisha maelezo ya ripoti yako:\n"
-                            f"{summary}\n\n"
-                            "Jibu *1* kuthibitisha\n"
-                            "Jibu *2* kuanza tena"
-                        )
-                    else:
-                        confirm_msg = (
-                            "Please review your report details:\n"
-                            f"{summary}\n\n"
-                            "Reply *1* to Confirm\n"
-                            "Reply *2* to Redo"
-                        )
-                    await _send_message(phone, confirm_msg)
+                    confirm_msg = get_bot_message(
+                        "review_header", lang, summary=summary
+                    )
+                    await _send_message(
+                        phone, confirm_msg, from_number=from_num
+                    )
             return
 
         # ------------------------------------------------------------------
@@ -898,12 +1083,8 @@ async def process_whatsapp_message(payload: Dict[str, Any]) -> None:
                 db.delete(session)
                 db.commit()
 
-                thank_msg = (
-                    "✅ Asante! Ripoti yako imepokelewa na NBD Wetland Watch."
-                    if lang == "sw"
-                    else "✅ Thank you! Your report has been received by NBD Wetland Watch."  # noqa
-                )
-                await _send_message(phone, thank_msg)
+                thank_msg = get_bot_message("thank_you", lang)
+                await _send_message(phone, thank_msg, from_number=from_num)
 
             elif text_body == "2":
                 # Delete any uploaded media before clearing the session answers
@@ -924,13 +1105,16 @@ async def process_whatsapp_message(payload: Dict[str, Any]) -> None:
                 if first_q:
                     session.current_question_id = first_q.id
                     db.commit()
-                    reset_msg = (
-                        "Kazi imefutwa. Tuanze tena tangu mwanzo."
-                        if lang == "sw"
-                        else "Report reset. Let's start again from the beginning."  # noqa
+                    reset_msg = get_bot_message("report_reset", lang)
+                    await _send_message(phone, reset_msg, from_number=from_num)
+                    await _prompt_question(
+                        phone,
+                        first_q,
+                        lang,
+                        db,
+                        from_number=from_num,
+                        country=session.country,
                     )
-                    await _send_message(phone, reset_msg)
-                    await _prompt_question(phone, first_q, lang, db)
                 else:
                     db.delete(session)
                     db.commit()
@@ -938,32 +1122,25 @@ async def process_whatsapp_message(payload: Dict[str, Any]) -> None:
                 summary = _build_whatsapp_summary(
                     db, active_questions, session_answers, lang
                 )
-                if lang == "sw":
-                    confirm_msg = (
-                        "Tafadhali jibu kwa nambari sahihi.\n\n"
-                        "Tafadhali hakikisha maelezo ya ripoti yako:\n"
-                        f"{summary}\n\n"
-                        "Jibu *1* kuthibitisha\n"
-                        "Jibu *2* kuanza tena"
-                    )
-                else:
-                    confirm_msg = (
-                        "Please reply with a valid number.\n\n"
-                        "Please review your report details:\n"
-                        f"{summary}\n\n"
-                        "Reply *1* to Confirm\n"
-                        "Reply *2* to Redo"
-                    )
-                await _send_message(phone, confirm_msg)
+                confirm_msg = get_bot_message(
+                    "review_invalid_header", lang, summary=summary
+                )
+                await _send_message(phone, confirm_msg, from_number=from_num)
             return
 
     except Exception as exc:
         logger.exception("Unhandled error in WhatsApp state machine: %s", exc)
         db.rollback()
         try:
+            err_lang = (
+                session.language
+                if "session" in locals() and session and session.language
+                else "en"
+            )
             await _send_message(
                 phone,
-                "Sorry, an error occurred. Please try again later.",
+                get_bot_message("unexpected_error", err_lang),
+                from_number=from_num,
             )
         except Exception:
             pass
@@ -972,7 +1149,12 @@ async def process_whatsapp_message(payload: Dict[str, Any]) -> None:
 
 
 async def _prompt_question(
-    phone: str, q: Question, lang: str, db: Session
+    phone: str,
+    q: Question,
+    lang: str,
+    db: Session,
+    from_number: Optional[str] = None,
+    country: Optional[str] = None,
 ) -> None:
     """Helper to format and send the question prompt to WhatsApp user."""
     from app.services.translation import get_translation
@@ -980,10 +1162,10 @@ async def _prompt_question(
     q_label = get_translation(q.translations, lang, q.label)
 
     if q.type == "cascade":
-        subcounties = _fetch_subcounties(db)
+        subcounties = _fetch_subcounties(db, country=country)
         menu = _format_location_menu(subcounties, lang)
         prompt = f"{q_label}\n\n{menu}"
-        await _send_message(phone, prompt)
+        await _send_message(phone, prompt, from_number=from_number)
 
     elif q.type == "option":
         options = (
@@ -997,10 +1179,10 @@ async def _prompt_question(
             for i, o in enumerate(options, 1)
         )
         prompt = f"{q_label}\n\n{menu}"
-        await _send_message(phone, prompt)
+        await _send_message(phone, prompt, from_number=from_number)
 
     elif q.type in ("image", "attachment"):
-        await _send_message(phone, q_label)
+        await _send_message(phone, q_label, from_number=from_number)
 
     else:
-        await _send_message(phone, f"{q_label}:")
+        await _send_message(phone, f"{q_label}:", from_number=from_number)

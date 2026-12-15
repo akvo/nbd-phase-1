@@ -12,7 +12,10 @@ from app.models.form import Form, Question, QuestionType, FormNames, FormType
 from app.models.user import User
 from app.schemas import submission as schemas
 from app.services.storage import StorageService
-from app.services.option_resolver import resolve_datapoint_brief_attributes
+from app.services.option_resolver import (
+    resolve_datapoint_brief_attributes,
+    resolve_datapoint_country,
+)
 
 router = APIRouter(prefix="/api/v1/submissions", tags=["submissions"])
 
@@ -66,14 +69,22 @@ def create_submission(
                         .filter(SpatialBoundary.id == str(val_id))
                         .first()
                     )
-                    if boundary and boundary.level != BoundaryLevel.WARD:
+                    from app.services.spatial_service import (
+                        has_child_boundaries,
+                    )
+
+                    if boundary and (
+                        boundary.level < BoundaryLevel.DISTRICT
+                        or has_child_boundaries(db, str(boundary.id))
+                    ):
                         raise HTTPException(
                             status_code=status.HTTP_400_BAD_REQUEST,
                             detail=(
                                 "Pollution report location must be "
-                                "specified at the Ward level (Level 4). "
-                                f"Selected location '{boundary.name}' is "
-                                f"at level {boundary.level}."
+                                "specified at the lowest administrative "
+                                f"leaf level. Selected location "
+                                f"'{boundary.name}' has child boundaries "
+                                f"or is at level {boundary.level}."
                             ),
                         )
 
@@ -309,6 +320,7 @@ def list_submissions(
                 "incident_type_name": incident_type_name,
                 "incident_type_id": incident_type_id,
                 "reported_location": reported_location,
+                "reported_country": resolve_datapoint_country(r, db),
                 "answers": [] if brief else r.answers,
             }
         )
@@ -373,6 +385,7 @@ def get_submission_detail(
     datapoint.incident_type_name = incident_type_name
     datapoint.incident_type_id = incident_type_id
     datapoint.reported_location = reported_location
+    datapoint.reported_country = resolve_datapoint_country(datapoint, db)
 
     return datapoint
 

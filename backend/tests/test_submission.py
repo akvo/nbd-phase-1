@@ -410,7 +410,8 @@ def test_pollution_report_ward_level_validation(db_session):
     )
     assert sub_fail.status_code == 400
     assert (
-        "Pollution report location must be specified at the Ward level"
+        "Pollution report location must be specified at the lowest "
+        "administrative leaf level"
         in sub_fail.json()["detail"]
     )
 
