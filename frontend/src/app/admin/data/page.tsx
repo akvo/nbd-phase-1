@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { useAdminForms } from "../layout";
+import { useStaticData } from "@/context/static-data-context";
 
 interface Submission {
   id: string;
@@ -43,6 +44,7 @@ interface Submission {
 export default function DataOverviewPage() {
   const [submissions, setSubmissions] = useState<Submission[]>([]);
   const { forms } = useAdminForms();
+  const { basins } = useStaticData();
   const [formFilter, setFormFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("Pending");
   const [basinFilter, setBasinFilter] = useState("");
@@ -63,7 +65,7 @@ export default function DataOverviewPage() {
       params.status = statusFilter.toUpperCase();
     }
     if (basinFilter) {
-      params.basin = basinFilter;
+      params.basin_id = basinFilter;
     }
 
     adminApiClient
@@ -249,8 +251,11 @@ export default function DataOverviewPage() {
               className="w-full appearance-none bg-white border border-slate-200 rounded-lg px-4 py-2.5 pr-10 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-500 transition-all cursor-pointer"
             >
               <option value="">Select a basin</option>
-              <option value="Mara">Mara Basin</option>
-              <option value="Sio-Siteko">Sio-Siteko Basin</option>
+              {basins.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
             </select>
             <ChevronDown className="absolute right-3 top-3 w-4 h-4 text-slate-400 pointer-events-none" />
           </div>
