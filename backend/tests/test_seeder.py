@@ -15,11 +15,12 @@ def test_seed_forms_success(db_session: Session):
 
     # 2. Assert Forms created
     forms = db_session.query(Form).all()
-    assert len(forms) == 5
+    assert len(forms) == 6
 
     form_names = [f.name for f in forms]
     assert "Pollution Reporting Form" in form_names
     assert "Monthly Wetland Sampling" in form_names
+    assert "Kagera Wetland Monitoring" in form_names
     assert "Indigenous Knowledge Record" in form_names
     assert "Lab QA Report" in form_names
     assert "External Satellite & Climate Data" in form_names
@@ -149,7 +150,7 @@ def test_seed_forms_success(db_session: Session):
 
     # Should not duplicate the base entities (except versions snapshots)
     forms_after = db_session.query(Form).all()
-    assert len(forms_after) == 5
+    assert len(forms_after) == 6
 
     pollution_form_after = (
         db_session.query(Form)
@@ -261,26 +262,31 @@ def test_seed_spatial_success(db_session: Session):
 
     # 2. Assert Basins created
     basins = db_session.query(Basin).all()
-    assert len(basins) == 2
+    assert len(basins) == 3
     basin_ids = [b.code for b in basins]
     assert "MARA" in basin_ids
     assert "SIO_SITEKO" in basin_ids
+    assert "KAGERA" in basin_ids
 
-    # 3. Assert Wetlands created
+    # 3. Assert Wetlands & Rivers created
     wetlands = db_session.query(Wetland).all()
-    assert len(wetlands) == 2
+    assert len(wetlands) == 6
     wetland_ids = [w.code for w in wetlands]
     assert "Mara_Wetland" in wetland_ids
     assert "Sio_Siteko_Wetland" in wetland_ids
+    assert "Kagera_Ruvubu" in wetland_ids
+    assert "Kagera_Akagera" in wetland_ids
 
     # 4. Assert Sites created
     sites = db_session.query(Site).all()
-    assert len(sites) == 8
+    assert len(sites) == 16
     site_ids = [s.code for s in sites]
     assert "NBD-MARA-001" in site_ids
     assert "NBD-MARA-004" in site_ids
     assert "NBD-SIO-001" in site_ids
     assert "NBD-SIO-004" in site_ids
+    assert "NBD-KAG-001" in site_ids
+    assert "NBD-KAG-008" in site_ids
 
     from app.schemas.spatial import Site as SiteSchema
 
@@ -310,10 +316,24 @@ def test_seed_spatial_success(db_session: Session):
 
     wards = (
         db_session.query(SpatialBoundary)
-        .filter(SpatialBoundary.level == 4)
+        .join(Basin)
+        .filter(
+            SpatialBoundary.level == 4,
+            Basin.code.in_(["MARA", "SIO_SITEKO"]),
+        )
         .all()
     )
     assert len(wards) == 73
+
+    kagera_wards = (
+        db_session.query(SpatialBoundary)
+        .join(Basin)
+        .filter(SpatialBoundary.level == 4, Basin.code == "KAGERA")
+        .all()
+    )
+    assert len(kagera_wards) >= 2000
+    assert all(w.name.lower() != "waterbody" for w in kagera_wards)
+    assert any(w.name == "Lake Rweru" for w in kagera_wards)
 
     # Check a specific ward (e.g. Silibwet Township)
     silibwet = (
@@ -331,7 +351,11 @@ def test_seed_spatial_success(db_session: Session):
 
     sub_counties = (
         db_session.query(SpatialBoundary)
-        .filter(SpatialBoundary.level.in_([1, 2, 3]))
+        .join(Basin)
+        .filter(
+            SpatialBoundary.level.in_([1, 2, 3]),
+            Basin.code.in_(["MARA", "SIO_SITEKO"]),
+        )
         .all()
     )
     assert len(sub_counties) == 28
@@ -402,10 +426,10 @@ def test_seed_spatial_success(db_session: Session):
 
     # 6. Test Idempotency
     seed_spatial(db_session)
-    assert len(db_session.query(Basin).all()) == 2
-    assert len(db_session.query(Wetland).all()) == 2
-    assert len(db_session.query(Site).all()) == 8
-    assert len(db_session.query(SpatialBoundary).all()) == 101
+    assert len(db_session.query(Basin).all()) == 3
+    assert len(db_session.query(Wetland).all()) == 6
+    assert len(db_session.query(Site).all()) == 16
+    assert len(db_session.query(SpatialBoundary).all()) == 2301
 
 
 def test_seed_citizen_reporter_v2_no_water(db_session: Session):

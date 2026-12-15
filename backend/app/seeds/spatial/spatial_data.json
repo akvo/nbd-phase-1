@@ -35,6 +35,24 @@
           ]
         ]
       }
+    },
+    {
+      "basin_id": "KAGERA",
+      "name": "Kagera River",
+      "geom": {
+        "type": "MultiPolygon",
+        "coordinates": [
+          [
+            [
+              [29.0, -4.0],
+              [31.5, -4.0],
+              [31.5, -1.0],
+              [29.0, -1.0],
+              [29.0, -4.0]
+            ]
+          ]
+        ]
+      }
     }
   ],
   "wetlands": [
