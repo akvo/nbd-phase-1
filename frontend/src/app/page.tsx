@@ -27,6 +27,62 @@ import {
 
 import { getSubmissions, IncidentSummary } from "@/lib/api";
 
+const BASIN_CONFIG: Record<
+  string,
+  {
+    waterbodyFile: string;
+    wardsFile: string;
+    center: [number, number];
+    zoom: number;
+    countries: string[];
+  }
+> = {
+  MARA: {
+    waterbodyFile: "mara-wetland.geojson",
+    wardsFile: "mara-wards.geojson",
+    center: [-1.15, 35.3],
+    zoom: 10,
+    countries: ["Kenya", "Tanzania"],
+  },
+  SIO_SITEKO: {
+    waterbodyFile: "sio-siteko-wetland.geojson",
+    wardsFile: "sio-wards.geojson",
+    center: [0.37, 34.25],
+    zoom: 11,
+    countries: ["Kenya", "Uganda"],
+  },
+  KAGERA: {
+    waterbodyFile: "kagera-waterbodies.geojson",
+    wardsFile: "kagera-wards.geojson",
+    center: [-2.15, 30.35],
+    zoom: 8,
+    countries: ["Burundi", "Rwanda", "Tanzania"],
+  },
+};
+
+function getBasinConfig(basinCode?: string) {
+  const upper = (basinCode || "MARA").toUpperCase();
+  if (BASIN_CONFIG[upper]) return BASIN_CONFIG[upper];
+  const slug = upper.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  return {
+    waterbodyFile: `${slug}-wetland.geojson`,
+    wardsFile: `${slug}-wards.geojson`,
+    center: [-1.15, 35.3] as [number, number],
+    zoom: 9,
+    countries: [],
+  };
+}
+
+function inferBasinCode(site: {
+  basin_code?: string | null;
+  code?: string;
+}): string {
+  if (site.basin_code) return site.basin_code;
+  if (site.code?.includes("SIO")) return "SIO_SITEKO";
+  if (site.code?.includes("KAG")) return "KAGERA";
+  return "MARA";
+}
+
 const MapViewer = dynamic(() => import("@/components/ui/map-viewer"), {
   ssr: false,
 });
@@ -94,7 +150,7 @@ const mapDbSiteToDrawerSite = (site: any, noSignalText: string): any => {
     site_id: site.code,
     site_name: site.name,
     country,
-    basin: site.code?.includes("SIO") ? "SIO_SITEKO" : "MARA",
+    basin: inferBasinCode(site),
     current_health_class: healthClass,
     current_score: ikAdjustedScore,
     last_updated: site.status?.sampling_date || null,
@@ -259,6 +315,7 @@ export default function Home() {
   const [wetlandGeometry, setWetlandGeometry] = useState<any>(null);
 
   // Spatial Location Cascade state
+  const [selectedCountry, setSelectedCountry] = useState<string>("");
   const [counties, setCounties] = useState<
     Array<{ value: string; label: string }>
   >([]);
@@ -278,22 +335,36 @@ export default function Home() {
 
   const dbSites = useMemo(() => {
     return sites.filter((site) => {
-      const siteBasin = site.code?.includes("SIO") ? "SIO_SITEKO" : "MARA";
-      return siteBasin === selectedBasin;
+      const siteBasin = inferBasinCode(site);
+      if (siteBasin !== selectedBasin) return false;
+      if (selectedCountry && site.country && site.country !== selectedCountry) {
+        return false;
+      }
+      return true;
     });
-  }, [sites, selectedBasin]);
+  }, [sites, selectedBasin, selectedCountry]);
+
+  const countryOptions = useMemo(() => {
+    const cfgCountries = getBasinConfig(selectedBasin).countries;
+    const fromSites = sites
+      .filter((s) => inferBasinCode(s) === selectedBasin && s.country)
+      .map((s) => s.country as string);
+    const merged = Array.from(new Set([...cfgCountries, ...fromSites])).sort();
+    if (merged.length === 0) return [];
+    return [
+      { value: "", label: t("filters.allCountries") },
+      ...merged.map((c) => ({ value: c, label: c })),
+    ];
+  }, [selectedBasin, sites, t]);
 
   const [dbIncidents, setDbIncidents] = useState<IncidentSummary[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Fetch wetland GeoJSON when in wetland domain
+  // Fetch wetland/river GeoJSON when in wetland domain
   useEffect(() => {
     if (selectedDomain === "wetland") {
-      const isSio = selectedBasin?.toUpperCase().includes("SIO");
-      const fileName = isSio
-        ? "sio-siteko-wetland.geojson"
-        : "mara-wetland.geojson";
-      fetch(`/spatial/${fileName}?v=1.0.1`)
+      const { waterbodyFile } = getBasinConfig(selectedBasin);
+      fetch(`/spatial/${waterbodyFile}?v=1.0.1`)
         .then((res) => {
           if (!res.ok) throw new Error("Failed to load wetland GeoJSON");
           return res.json();
@@ -310,9 +381,8 @@ export default function Home() {
 
   // Fetch Ward GeoJSON for vector map overlay and unified choropleth
   useEffect(() => {
-    const isSio = selectedBasin?.toUpperCase().includes("SIO");
-    const fileName = isSio ? "sio-wards.geojson" : "mara-wards.geojson";
-    fetch(`/spatial/${fileName}?v=1.2.0`)
+    const { wardsFile } = getBasinConfig(selectedBasin);
+    fetch(`/spatial/${wardsFile}?v=1.2.0`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data && data.features) {
@@ -340,19 +410,26 @@ export default function Home() {
       });
   }, [selectedBasin]);
 
-  // Fetch Level 2 Counties reference data
+  // Fetch Level 2 Counties reference data scoped by basin & country
   useEffect(() => {
     const backendUrl =
       process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-    fetch(`${backendUrl}/api/v1/reference/sub-counties/0`)
+    const params = new URLSearchParams();
+    if (selectedBasin) params.set("basin", selectedBasin);
+    if (selectedCountry) params.set("country", selectedCountry);
+    fetch(`${backendUrl}/api/v1/reference/sub-counties?${params.toString()}`)
       .then((res) => (res.ok ? res.json() : []))
       .then((data) => {
         if (Array.isArray(data)) {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const countyOpts = data.map((c: any) => ({
-            value: c.id,
-            label: c.name,
-          }));
+          const countyOpts = data
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            .filter((c: any) => c.level === 2)
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            .map((c: any) => ({
+              value: c.id,
+              label: c.name,
+            }));
           setCounties([
             { value: "", label: t("filters.allCounties") },
             ...countyOpts,
@@ -360,7 +437,7 @@ export default function Home() {
         }
       })
       .catch((err) => console.error("Error fetching counties:", err));
-  }, [t]);
+  }, [t, selectedBasin, selectedCountry]);
 
   const handleCountyChange = (countyId: string) => {
     setSelectedCounty(countyId);
@@ -602,6 +679,16 @@ export default function Home() {
       incident.basin_id === activeBasinId ||
       (incident.site_id && dbSites.some((s) => s.id === incident.site_id));
     if (!matchesBasin) return false;
+
+    if (
+      selectedCountry &&
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (incident as any).reported_country &&
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (incident as any).reported_country !== selectedCountry
+    ) {
+      return false;
+    }
 
     // Resolve incident type and map to severity status
     const qIncidentAns = incident.answers?.find(
@@ -879,10 +966,8 @@ export default function Home() {
     });
   }, [selectedDomain, selectedSubCounty, filteredIncidents]);
 
-  // Map center logic (accurate centroid of Mara or Sio)
-  const isMara = selectedBasin?.toUpperCase().includes("MARA");
-  const mapCenter: [number, number] = isMara ? [-1.15, 35.3] : [0.37, 34.25];
-  const mapZoom = isMara ? 10 : 11;
+  // Map center logic (dynamic per basin)
+  const { center: mapCenter, zoom: mapZoom } = getBasinConfig(selectedBasin);
 
   const dropdownOptions = basins.map((b) => ({
     value: b.code,
@@ -901,12 +986,24 @@ export default function Home() {
         selectedBasin={selectedBasin}
         onBasinChange={(val) => {
           setSelectedBasin(val);
+          setSelectedCountry("");
           setWardGeometry(null);
           setWetlandGeometry(null);
           setSelectedSite(null);
           setSelectedIncident(null);
           setSelectedWetland("");
           setSelectedSubCounty(null);
+          setSelectedCounty("");
+          setSelectedSubCountyId("");
+          setSelectedWardId("");
+          setSubCounties([]);
+          setWards([]);
+          setSelectedWardFeature(null);
+        }}
+        countries={countryOptions}
+        selectedCountry={selectedCountry}
+        onCountryChange={(val) => {
+          setSelectedCountry(val);
           setSelectedCounty("");
           setSelectedSubCountyId("");
           setSelectedWardId("");
@@ -939,6 +1036,7 @@ export default function Home() {
           setSelectedDateFrom("");
           setSelectedDateTo("");
           setPollutionRange([0, Infinity]);
+          setSelectedCountry("");
           setSelectedCounty("");
           setSelectedSubCountyId("");
           setSelectedWardId("");
