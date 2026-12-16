@@ -1,8 +1,9 @@
 import io
 import csv
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from openpyxl import Workbook
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 
 from app.models.form import (
     Form,
@@ -12,6 +13,7 @@ from app.models.form import (
 )
 from app.models.spatial import Basin, Wetland, Site, SpatialBoundary
 from app.schemas.form import FormBlueprintResponse
+from app.services.spatial_service import normalize_country_name
 
 
 class FormExportService:
@@ -93,7 +95,13 @@ class FormExportService:
 
     @classmethod
     def generate_xlsform(
-        cls, db: Session, form_id: int, draft: bool = False
+        cls,
+        db: Session,
+        form_id: int,
+        draft: bool = False,
+        country: Optional[str] = None,
+        basin: Optional[str] = None,
+        default_lang: Optional[str] = None,
     ) -> io.BytesIO:
         blueprint = cls.generate_blueprint_json(db, form_id, draft)
 
@@ -109,16 +117,42 @@ class FormExportService:
             "en": "English (en)",
             "sw": "Swahili (sw)",
             "fr": "French (fr)",
+            "rw": "Kinyarwanda (rw)",
             "es": "Spanish (es)",
         }
 
         # Resolve languages dynamically
-        languages = blueprint.get("languages") or ["en"]
-        default_lang_code = blueprint.get("defaultLanguage") or "en"
+        languages = list(blueprint.get("languages") or ["en"])
+        default_lang_code = (
+            default_lang.strip().lower()
+            if default_lang and default_lang.strip()
+            else (blueprint.get("defaultLanguage") or "en")
+        )
+        if default_lang_code not in languages:
+            languages.append(default_lang_code)
         default_lang_name = language_map.get(
             default_lang_code,
             f"{default_lang_code.upper()} ({default_lang_code})",
         )
+
+        norm_country = normalize_country_name(country)
+        basin_code = basin.strip() if basin and basin.strip() else None
+        allowed_site_codes: Optional[set[str]] = None
+        if norm_country or basin_code:
+            site_q = db.query(Site)
+            if basin_code:
+                site_q = (
+                    site_q.join(Wetland, Site.wetland_id == Wetland.id)
+                    .join(Basin, Wetland.basin_id == Basin.id)
+                    .filter(func.lower(Basin.code) == basin_code.lower())
+                )
+            if norm_country:
+                site_q = site_q.filter(
+                    func.lower(Site.country) == norm_country.lower()
+                )
+            allowed_site_codes = {
+                s.code.lower() for s in site_q.all() if s.code
+            }
 
         # 1. Write settings sheet
         settings_headers = [
@@ -338,6 +372,22 @@ class FormExportService:
                                     f"La valeur doit être inférieure "
                                     f"ou égale à {max_val}"
                                 )
+                        elif lang == "rw":
+                            if min_val is not None and max_val is not None:
+                                msg = (
+                                    f"Agaciro kagomba kuba hagati ya "
+                                    f"{min_val} na {max_val}"
+                                )
+                            elif min_val is not None:
+                                msg = (
+                                    f"Agaciro kagomba kuba kanini "
+                                    f"cyangwa gahwanye na {min_val}"
+                                )
+                            elif max_val is not None:
+                                msg = (
+                                    f"Agaciro kagomba kuba gato "
+                                    f"cyangwa gahwanye na {max_val}"
+                                )
                         elif lang == "es":
                             if min_val is not None and max_val is not None:
                                 msg = (
@@ -403,6 +453,13 @@ class FormExportService:
                         options = []
                     for opt in options:
                         opt_name = opt.get("value") or opt.get("name")
+                        if (
+                            allowed_site_codes is not None
+                            and q_name in ("site", "site_id", "site_code")
+                            and str(opt_name or "").lower()
+                            not in allowed_site_codes
+                        ):
+                            continue
 
                         opt_labels = []
                         for lang in languages:
@@ -432,40 +489,71 @@ class FormExportService:
         return file_stream
 
     @staticmethod
-    def generate_spatial_cascade_csv(db: Session) -> io.StringIO:
+    def generate_spatial_cascade_csv(
+        db: Session,
+        country: Optional[str] = None,
+        basin: Optional[str] = None,
+    ) -> io.StringIO:
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow(["list_name", "name", "label", "parent_key"])
 
+        norm_country = normalize_country_name(country)
+        basin_code = basin.strip() if basin and basin.strip() else None
+
         # 1. Export Basins
-        basins = db.query(Basin).order_by(Basin.name).all()
+        basin_q = db.query(Basin)
+        if basin_code:
+            basin_q = basin_q.filter(
+                func.lower(Basin.code) == basin_code.lower()
+            )
+        basins = basin_q.order_by(Basin.name).all()
+        basin_ids = [b.id for b in basins]
         for b in basins:
             writer.writerow(["basin", str(b.id), b.name, ""])
 
         # 2. Export Spatial Boundaries
-        # (Regions, Districts/Counties, Sub-counties)
-        boundaries = (
-            db.query(SpatialBoundary)
-            .order_by(SpatialBoundary.level, SpatialBoundary.name)
-            .all()
-        )
+        # (Regions, Districts/Counties, Sub-counties, Wards)
+        sb_q = db.query(SpatialBoundary)
+        if basin_code:
+            sb_q = sb_q.filter(SpatialBoundary.basin_id.in_(basin_ids))
+        if norm_country:
+            sb_q = sb_q.filter(
+                func.lower(SpatialBoundary.country) == norm_country.lower()
+            )
+        boundaries = sb_q.order_by(
+            SpatialBoundary.level, SpatialBoundary.name
+        ).all()
         for s in boundaries:
             list_name = "subcounty"
             if s.level == 1:
                 list_name = "region"
             elif s.level == 2:
                 list_name = "district"
+            elif s.level >= 4:
+                list_name = "ward"
 
             parent_key = str(s.parent_id) if s.parent_id else ""
             writer.writerow([list_name, str(s.id), s.name, parent_key])
 
-        # 3. Export Wetlands
-        wetlands = db.query(Wetland).order_by(Wetland.name).all()
+        # 3. Export Wetlands / Rivers
+        wetland_q = db.query(Wetland)
+        if basin_code:
+            wetland_q = wetland_q.filter(Wetland.basin_id.in_(basin_ids))
+        wetlands = wetland_q.order_by(Wetland.name).all()
+        wetland_ids = [w.id for w in wetlands]
         for w in wetlands:
             writer.writerow(["wetland", str(w.id), w.name, str(w.basin_id)])
 
         # 4. Export Sites
-        sites = db.query(Site).order_by(Site.name).all()
+        site_q = db.query(Site)
+        if basin_code:
+            site_q = site_q.filter(Site.wetland_id.in_(wetland_ids))
+        if norm_country:
+            site_q = site_q.filter(
+                func.lower(Site.country) == norm_country.lower()
+            )
+        sites = site_q.order_by(Site.name).all()
         for s in sites:
             writer.writerow(["site", str(s.id), s.name, str(s.wetland_id)])
 

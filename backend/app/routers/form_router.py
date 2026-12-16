@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.form import (
     Form,
+    FormKoboSource,
     QuestionGroup,
     Question,
     Option,
@@ -800,3 +801,157 @@ def create_option(option: schemas.OptionCreate, db: Session = Depends(get_db)):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
         )
+
+
+# --- Kobo Sources (Multi-Country 3-to-1 Mapping) ---
+
+
+@router.get(
+    "/forms/{form_id}/kobo-sources",
+    response_model=List[schemas.FormKoboSourceResponse],
+    dependencies=[Depends(RoleChecker(["Admin"]))],
+)
+def list_kobo_sources(form_id: int, db: Session = Depends(get_db)):
+    db_form = db.query(Form).filter(Form.id == form_id).first()
+    if not db_form:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Form not found"
+        )
+    return (
+        db.query(FormKoboSource)
+        .filter(FormKoboSource.form_id == form_id)
+        .order_by(FormKoboSource.id.asc())
+        .all()
+    )
+
+
+@router.post(
+    "/forms/{form_id}/kobo-sources",
+    response_model=schemas.FormKoboSourceResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(RoleChecker(["Admin"]))],
+)
+def create_kobo_source(
+    form_id: int,
+    payload: schemas.FormKoboSourceCreate,
+    db: Session = Depends(get_db),
+):
+    db_form = db.query(Form).filter(Form.id == form_id).first()
+    if not db_form:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Form not found"
+        )
+
+    existing = (
+        db.query(FormKoboSource)
+        .filter(FormKoboSource.kobo_asset_id == payload.kobo_asset_id)
+        .first()
+    )
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"kobo_asset_id '{payload.kobo_asset_id}' is already linked"
+            ),
+        )
+
+    src = FormKoboSource(
+        form_id=form_id,
+        kobo_asset_id=payload.kobo_asset_id,
+        country=payload.country,
+        basin_id=payload.basin_id,
+        label=payload.label,
+        field_map=payload.field_map,
+        is_active=payload.is_active,
+    )
+    db.add(src)
+    db.commit()
+    db.refresh(src)
+    return src
+
+
+@router.patch(
+    "/forms/{form_id}/kobo-sources/{source_id}",
+    response_model=schemas.FormKoboSourceResponse,
+    dependencies=[Depends(RoleChecker(["Admin"]))],
+)
+def update_kobo_source(
+    form_id: int,
+    source_id: int,
+    payload: schemas.FormKoboSourceUpdate,
+    db: Session = Depends(get_db),
+):
+    src = (
+        db.query(FormKoboSource)
+        .filter(
+            FormKoboSource.id == source_id,
+            FormKoboSource.form_id == form_id,
+        )
+        .first()
+    )
+    if not src:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Kobo source not found",
+        )
+
+    if payload.kobo_asset_id is not None:
+        dup = (
+            db.query(FormKoboSource)
+            .filter(
+                FormKoboSource.kobo_asset_id == payload.kobo_asset_id,
+                FormKoboSource.id != source_id,
+            )
+            .first()
+        )
+        if dup:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"kobo_asset_id '{payload.kobo_asset_id}' "
+                    "is already linked"
+                ),
+            )
+        src.kobo_asset_id = payload.kobo_asset_id
+    if payload.country is not None:
+        src.country = payload.country
+    if payload.basin_id is not None:
+        src.basin_id = payload.basin_id
+    if payload.label is not None:
+        src.label = payload.label
+    if payload.field_map is not None:
+        src.field_map = payload.field_map
+    if payload.is_active is not None:
+        src.is_active = payload.is_active
+
+    db.commit()
+    db.refresh(src)
+    return src
+
+
+@router.delete(
+    "/forms/{form_id}/kobo-sources/{source_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(RoleChecker(["Admin"]))],
+)
+def delete_kobo_source(
+    form_id: int,
+    source_id: int,
+    db: Session = Depends(get_db),
+):
+    src = (
+        db.query(FormKoboSource)
+        .filter(
+            FormKoboSource.id == source_id,
+            FormKoboSource.form_id == form_id,
+        )
+        .first()
+    )
+    if not src:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Kobo source not found",
+        )
+    db.delete(src)
+    db.commit()
+    return None

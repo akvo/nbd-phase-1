@@ -343,6 +343,7 @@ class DatapointResponse(DatapointBase):
     incident_type_name: Optional[str] = None
     incident_type_id: Optional[int] = None
     reported_location: Optional[str] = None
+    reported_country: Optional[str] = None
     answers: List[AnswerResponse] = []
 
     model_config = ConfigDict(from_attributes=True)

@@ -740,3 +740,51 @@ class FormSettingsUpdate(BaseModel):
     name: Optional[str] = None
     type: Optional[int] = None
     status: Optional[int] = None
+
+
+class FormKoboSourceBase(BaseModel):
+    kobo_asset_id: str = Field(..., min_length=1, max_length=255)
+    country: Optional[str] = Field(default=None, max_length=50)
+    basin_id: Optional[UUID] = None
+    label: Optional[str] = Field(default=None, max_length=255)
+    field_map: Optional[Dict[str, str]] = None
+    is_active: bool = True
+
+    @model_validator(mode="after")
+    def normalize_country(self) -> "FormKoboSourceBase":
+        if self.country:
+            from app.services.spatial_service import normalize_country_name
+
+            self.country = normalize_country_name(self.country)
+        return self
+
+
+class FormKoboSourceCreate(FormKoboSourceBase):
+    pass
+
+
+class FormKoboSourceUpdate(BaseModel):
+    kobo_asset_id: Optional[str] = Field(
+        default=None, min_length=1, max_length=255
+    )
+    country: Optional[str] = Field(default=None, max_length=50)
+    basin_id: Optional[UUID] = None
+    label: Optional[str] = Field(default=None, max_length=255)
+    field_map: Optional[Dict[str, str]] = None
+    is_active: Optional[bool] = None
+
+    @model_validator(mode="after")
+    def normalize_country(self) -> "FormKoboSourceUpdate":
+        if self.country:
+            from app.services.spatial_service import normalize_country_name
+
+            self.country = normalize_country_name(self.country)
+        return self
+
+
+class FormKoboSourceResponse(FormKoboSourceBase):
+    id: int
+    form_id: int
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)

@@ -4,8 +4,15 @@ import logging
 import csv
 from sqlalchemy.orm import Session
 from geoalchemy2.shape import from_shape
-from shapely.geometry import shape, Polygon, MultiPolygon
-from app.models.spatial import Basin, Wetland, Site, SpatialBoundary
+from shapely.geometry import shape, Polygon, MultiPolygon, Point
+from app.models.spatial import (
+    Basin,
+    Wetland,
+    Site,
+    SpatialBoundary,
+    WaterbodyType,
+)
+from app.services.spatial_service import normalize_country_name
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +100,7 @@ def seed_spatial(db: Session):
     geojson_basins = {
         "MARA": "mara-basin.geojson",
         "SIO_SITEKO": "sio-basin.geojson",
+        "KAGERA": "kagera-basin.geojson",
     }
 
     geojson_wetlands = {
@@ -643,8 +651,150 @@ def seed_spatial(db: Session):
                         sub_county_name,
                     )
 
+    _seed_kagera_assets(db)
+
     db.commit()
     logger.info("Spatial seeding successfully completed!")
+
+
+def _seed_kagera_assets(db: Session) -> None:
+    """Seed Kagera rivers, snapped monitoring sites, and GADM boundaries."""
+    k_basin = db.query(Basin).filter(Basin.code == "KAGERA").first()
+    if not k_basin:
+        return
+
+    spatial_dir = os.path.join(os.path.dirname(__file__), "spatial")
+    rivers_path = os.path.join(spatial_dir, "kagera.geojson")
+    sites_path = os.path.join(spatial_dir, "kagera_sites.csv")
+    admin_csv = os.path.join(spatial_dir, "kagera-admin-level3.csv")
+    admin_gj = os.path.join(spatial_dir, "kagera-admin-level3.geojson")
+
+    # 1. Seed 4 Kagera rivers as Wetland(waterbody_type=RIVER)
+    river_shapes = {}
+    river_objs = {}
+    if os.path.exists(rivers_path):
+        with open(rivers_path, "r", encoding="utf-8") as f:
+            rivers_data = json.load(f)
+        for feat in rivers_data.get("features", []):
+            r_name = (feat.get("properties") or {}).get("name", "").strip()
+            if not r_name:
+                continue
+            r_code = f"Kagera_{r_name}"
+            g_shape = shape(feat["geometry"])
+            if isinstance(g_shape, Polygon):
+                g_shape = MultiPolygon([g_shape])
+            river_shapes[r_name] = g_shape
+            geom_val = from_shape(g_shape, srid=4326)
+            w_obj = db.query(Wetland).filter(Wetland.code == r_code).first()
+            if not w_obj:
+                w_obj = Wetland(
+                    code=r_code,
+                    basin_id=k_basin.id,
+                    name=r_name,
+                    waterbody_type=WaterbodyType.RIVER.value,
+                    geom=geom_val,
+                )
+                db.add(w_obj)
+                db.flush()
+            else:
+                w_obj.name = r_name
+                w_obj.basin_id = k_basin.id
+                w_obj.waterbody_type = WaterbodyType.RIVER.value
+                w_obj.geom = geom_val
+            river_objs[r_name] = w_obj
+
+    # 2. Seed 8 Kagera sites snapped to nearest river
+    if os.path.exists(sites_path) and river_objs:
+        with open(sites_path, "r", encoding="utf-8") as f:
+            for idx, row in enumerate(csv.DictReader(f), 1):
+                s_name = (row.get("Site") or "").strip()
+                if not s_name:
+                    continue
+                lat = float(row["Lat"])
+                lng = float(row["Long"])
+                pt = Point(lng, lat)
+                nearest_name = min(
+                    river_shapes.keys(),
+                    key=lambda rn: pt.distance(river_shapes[rn]),
+                )
+                parent_river = river_objs[nearest_name]
+                s_code = f"NBD-KAG-{idx:03d}"
+                country_val = normalize_country_name(
+                    row.get("County") or row.get("Country")
+                )
+                site_obj = db.query(Site).filter(Site.code == s_code).first()
+                geom_val = from_shape(pt, srid=4326)
+                if not site_obj:
+                    site_obj = Site(
+                        code=s_code,
+                        wetland_id=parent_river.id,
+                        name=s_name,
+                        country=country_val,
+                        geom=geom_val,
+                    )
+                    db.add(site_obj)
+                else:
+                    site_obj.wetland_id = parent_river.id
+                    site_obj.name = s_name
+                    site_obj.country = country_val
+                    site_obj.geom = geom_val
+        db.flush()
+
+    # 3. Seed Kagera admin boundaries (Country -> County -> Sub-County -> Ward)
+    if os.path.exists(admin_csv):
+        centroid_idx = (
+            load_ward_geojson_index("kagera-admin-level3.geojson")
+            if os.path.exists(admin_gj)
+            else {}
+        )
+        existing = (
+            db.query(SpatialBoundary)
+            .filter(SpatialBoundary.basin_id == k_basin.id)
+            .all()
+        )
+        cache = {
+            (b.level, str(b.parent_id) if b.parent_id else None, b.name): b
+            for b in existing
+        }
+
+        def _get_or_create(level, parent_id, name, country, centroid_pt=None):
+            p_key = str(parent_id) if parent_id else None
+            key = (level, p_key, name)
+            obj = cache.get(key)
+            c_val = (
+                from_shape(centroid_pt, srid=4326) if centroid_pt else None
+            )
+            if not obj:
+                obj = SpatialBoundary(
+                    name=name,
+                    basin_id=k_basin.id,
+                    level=level,
+                    parent_id=parent_id,
+                    country=country,
+                    centroid_geom=c_val,
+                )
+                db.add(obj)
+                db.flush()
+                cache[key] = obj
+            elif c_val and obj.centroid_geom is None:
+                obj.centroid_geom = c_val
+            return obj
+
+        with open(admin_csv, "r", encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                c_name = normalize_country_name(row.get("Country", "").strip())
+                l2_name = row.get("County", "").strip()
+                l3_name = row.get("Sub-County", "").strip()
+                l4_name = row.get("Ward", "").strip()
+                if not (c_name and l2_name and l3_name and l4_name):
+                    continue
+                if l4_name.lower() == "waterbody":
+                    continue
+                b1 = _get_or_create(1, None, c_name, c_name)
+                b2 = _get_or_create(2, b1.id, l2_name, c_name)
+                b3 = _get_or_create(3, b2.id, l3_name, c_name)
+                pt = centroid_idx.get((l2_name, l3_name, l4_name))
+                _get_or_create(4, b3.id, l4_name, c_name, centroid_pt=pt)
 
 
 if __name__ == "__main__":

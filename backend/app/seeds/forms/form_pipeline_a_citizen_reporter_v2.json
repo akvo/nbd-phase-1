@@ -3,10 +3,12 @@
   "type": 1,
   "form_id": 1,
   "version": 8,
-  "languages": ["en"],
+  "languages": ["en", "sw", "fr", "rw"],
   "translations": [
     { "name": "Pollution Reporting Form", "language": "en" },
-    { "name": "Fomu ya Kuripoti Uchafuzi", "language": "sw" }
+    { "name": "Fomu ya Kuripoti Uchafuzi", "language": "sw" },
+    { "name": "Formulaire de Signalement de Pollution", "language": "fr" },
+    { "name": "Ifishi yo Kumenyesha Ihumana", "language": "rw" }
   ],
   "question_group": [
     {
@@ -38,7 +40,9 @@
               "value": "1",
               "translations": [
                 { "name": "Water colour (darker/murkier)", "language": "en" },
-                { "name": "Rangi ya maji (nyeusi/chafu)", "language": "sw" }
+                { "name": "Rangi ya maji (nyeusi/chafu)", "language": "sw" },
+                { "name": "Couleur de l'eau (sombre/trouble)", "language": "fr" },
+                { "name": "Ibara ry'amazi (ryijimye/ritabye)", "language": "rw" }
               ]
             },
             {
@@ -51,7 +55,9 @@
               "value": "2",
               "translations": [
                 { "name": "Smell (bad odour)", "language": "en" },
-                { "name": "Harufu (harufu mbaya)", "language": "sw" }
+                { "name": "Harufu (harufu mbaya)", "language": "sw" },
+                { "name": "Odeur (mauvaise odeur)", "language": "fr" },
+                { "name": "Impumuro (impumuro mbi)", "language": "rw" }
               ]
             },
             {
@@ -64,7 +70,9 @@
               "value": "3",
               "translations": [
                 { "name": "Fish or animal kills", "language": "en" },
-                { "name": "Vifo vya samaki au wanyama", "language": "sw" }
+                { "name": "Vifo vya samaki au wanyama", "language": "sw" },
+                { "name": "Mortalit\u00e9 de poissons ou d'animaux", "language": "fr" },
+                { "name": "Impfu z'amafi cyangwa inyamaswa", "language": "rw" }
               ]
             },
             {
@@ -77,7 +85,9 @@
               "value": "4",
               "translations": [
                 { "name": "Storm event", "language": "en" },
-                { "name": "Tukio la dhoruba", "language": "sw" }
+                { "name": "Tukio la dhoruba", "language": "sw" },
+                { "name": "\u00c9v\u00e9nement de temp\u00eate", "language": "fr" },
+                { "name": "Inkubi y'umuyaga", "language": "rw" }
               ]
             },
             {
@@ -90,7 +100,9 @@
               "value": "5",
               "translations": [
                 { "name": "High water level", "language": "en" },
-                { "name": "Kiwango cha juu cha maji", "language": "sw" }
+                { "name": "Kiwango cha juu cha maji", "language": "sw" },
+                { "name": "Niveau d'eau \u00e9lev\u00e9", "language": "fr" },
+                { "name": "Urwego rwo hejuru rw'amazi", "language": "rw" }
               ]
             },
             {
@@ -103,7 +115,9 @@
               "value": "6",
               "translations": [
                 { "name": "Low water level", "language": "en" },
-                { "name": "Kiwango cha chini cha maji", "language": "sw" }
+                { "name": "Kiwango cha chini cha maji", "language": "sw" },
+                { "name": "Niveau d'eau bas", "language": "fr" },
+                { "name": "Urwego rwo hasi rw'amazi", "language": "rw" }
               ]
             },
             {
@@ -116,7 +130,9 @@
               "value": "7",
               "translations": [
                 { "name": "No water", "language": "en" },
-                { "name": "Hakuna maji", "language": "sw" }
+                { "name": "Hakuna maji", "language": "sw" },
+                { "name": "Pas d'eau", "language": "fr" },
+                { "name": "Nta mazi", "language": "rw" }
               ]
             }
           ],
@@ -130,7 +146,9 @@
           "requiredSign": null,
           "translations": [
             { "name": "Report an incident", "language": "en" },
-            { "name": "Ripoti tukio", "language": "sw" }
+            { "name": "Ripoti tukio", "language": "sw" },
+            { "name": "Signaler un incident", "language": "fr" },
+            { "name": "Menyesha ikibazo", "language": "rw" }
           ],
           "allowOtherText": null,
           "dependencyRule": null,
@@ -173,7 +191,9 @@
           "requiredSign": null,
           "translations": [
             { "name": "Select Sub-County", "language": "en" },
-            { "name": "Chagua Kaunti Ndogo", "language": "sw" }
+            { "name": "Chagua Kaunti Ndogo", "language": "sw" },
+            { "name": "S\u00e9lectionnez le lieu", "language": "fr" },
+            { "name": "Hitamo ahantu", "language": "rw" }
           ],
           "allowOtherText": null,
           "dependencyRule": null,
@@ -205,6 +225,14 @@
             {
               "name": "Tafadhali shiriki picha kama ushahidi",
               "language": "sw"
+            },
+            {
+              "name": "Veuillez partager une photo comme preuve",
+              "language": "fr"
+            },
+            {
+              "name": "Nyamuneka ohereza ifoto nk'ikimenyetso",
+              "language": "rw"
             }
           ],
           "allowOtherText": null,
@@ -240,6 +268,14 @@
             {
               "name": "Je, ungependa kuongeza maelezo zaidi kuhusu tukio?",
               "language": "sw"
+            },
+            {
+              "name": "Souhaitez-vous ajouter plus de d\u00e9tails sur l'incident ?",
+              "language": "fr"
+            },
+            {
+              "name": "Urashaka kongeraho ibisobanuro birambuye ku kibazo?",
+              "language": "rw"
             }
           ],
           "allowOtherText": null,
@@ -252,7 +288,9 @@
       "description": "Incident Details",
       "translations": [
         { "name": "Incident Details", "language": "en" },
-        { "name": "Maelezo ya Tukio", "language": "sw" }
+        { "name": "Maelezo ya Tukio", "language": "sw" },
+        { "name": "D\u00e9tails de l'incident", "language": "fr" },
+        { "name": "Ibisobanuro by'ikibazo", "language": "rw" }
       ],
       "repeatButtonPlacement": null
     }

@@ -40,6 +40,7 @@ def list_admin_submissions(
     form_id: Optional[int] = None,
     status: Optional[str] = None,
     basin: Optional[str] = None,
+    basin_id: Optional[uuid.UUID] = None,
     db: Session = Depends(get_db),
 ):
     from sqlalchemy.orm import joinedload
@@ -59,7 +60,11 @@ def list_admin_submissions(
         query = query.filter(Datapoint.form_id == form_id)
     if status is not None:
         query = query.filter(Datapoint.status == status)
-    if basin is not None:
+    if basin_id is not None:
+        from app.services.spatial_service import apply_basin_filter
+
+        query = apply_basin_filter(query, db, basin_id)
+    elif basin is not None:
         from app.models.spatial import Basin
 
         # Case-insensitive name match on Basin

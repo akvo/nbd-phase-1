@@ -11,6 +11,8 @@ import {
   Download,
   FileJson,
   ChevronDown,
+  Link2,
+  Plus,
 } from "lucide-react";
 import { apiClient } from "@/lib/api";
 import {
@@ -48,6 +50,15 @@ interface Form {
   created_at: string | null;
 }
 
+interface KoboSourceItem {
+  id: number;
+  form_id: number;
+  kobo_asset_id: string;
+  country: string | null;
+  label: string | null;
+  is_active: boolean;
+}
+
 function formatDate(isoString: string | null): string {
   if (!isoString) return "-";
   const date = new Date(isoString);
@@ -70,6 +81,78 @@ export default function FormManagementPage() {
   const [publishModal, setPublishModal] = useState<Form | null>(null);
   const [downloadingId, setDownloadingId] = useState<number | null>(null);
   const [downloadingCascade, setDownloadingCascade] = useState(false);
+  const [koboModalForm, setKoboModalForm] = useState<Form | null>(null);
+  const [koboSources, setKoboSources] = useState<KoboSourceItem[]>([]);
+  const [koboLoading, setKoboLoading] = useState(false);
+  const [koboError, setKoboError] = useState("");
+  const [newAssetId, setNewAssetId] = useState("");
+  const [newCountry, setNewCountry] = useState("Burundi");
+  const [newLabel, setNewLabel] = useState("");
+
+  const openKoboSourcesModal = async (form: Form) => {
+    setKoboModalForm(form);
+    setKoboError("");
+    setKoboLoading(true);
+    try {
+      const res = await apiClient.get<KoboSourceItem[]>(
+        `/forms/${form.id}/kobo-sources`
+      );
+      setKoboSources(res.data || []);
+    } catch (err: unknown) {
+      const e = err as { response?: { data?: { detail?: string } } };
+      setKoboError(e.response?.data?.detail || "Failed to load Kobo sources.");
+      setKoboSources([]);
+    } finally {
+      setKoboLoading(false);
+    }
+  };
+
+  const handleAddKoboSource = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!koboModalForm || !newAssetId.trim()) return;
+    setKoboError("");
+    setKoboLoading(true);
+    try {
+      const res = await apiClient.post<KoboSourceItem>(
+        `/forms/${koboModalForm.id}/kobo-sources`,
+        {
+          kobo_asset_id: newAssetId.trim(),
+          country: newCountry || null,
+          label: newLabel.trim() || null,
+          is_active: true,
+        }
+      );
+      setKoboSources((prev) => [...prev, res.data]);
+      setNewAssetId("");
+      setNewLabel("");
+    } catch (err: unknown) {
+      const error = err as { response?: { data?: { detail?: string } } };
+      setKoboError(
+        error.response?.data?.detail || "Failed to add Kobo source."
+      );
+    } finally {
+      setKoboLoading(false);
+    }
+  };
+
+  const handleDeleteKoboSource = async (sourceId: number) => {
+    if (!koboModalForm) return;
+    setKoboError("");
+    setKoboLoading(true);
+    try {
+      await apiClient.delete(
+        `/forms/${koboModalForm.id}/kobo-sources/${sourceId}`
+      );
+      setKoboSources((prev) => prev.filter((s) => s.id !== sourceId));
+    } catch (err: unknown) {
+      const error = err as { response?: { data?: { detail?: string } } };
+      setKoboError(
+        error.response?.data?.detail || "Failed to delete Kobo source."
+      );
+    } finally {
+      setKoboLoading(false);
+    }
+  };
 
   const handleDownload = async (
     url: string,
@@ -328,6 +411,14 @@ export default function FormManagementPage() {
                               : "Publish"}
                           </span>
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => openKoboSourcesModal(form)}
+                          className="inline-flex items-center space-x-1.5 px-3 py-1.5 border border-slate-200 hover:bg-slate-50 text-slate-600 rounded-lg text-xs font-medium transition-colors cursor-pointer"
+                        >
+                          <Link2 className="w-3.5 h-3.5" />
+                          <span>Kobo Sources</span>
+                        </button>
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
                             <button
@@ -404,6 +495,30 @@ export default function FormManagementPage() {
                               <Download className="w-3.5 h-3.5 mr-2 text-slate-400" />
                               <span>XLSForm (Draft)</span>
                             </DropdownMenuItem>
+                            {[
+                              { country: "Burundi", lang: "fr" },
+                              { country: "Rwanda", lang: "rw" },
+                              { country: "Tanzania", lang: "sw" },
+                            ].map(({ country, lang }) => (
+                              <DropdownMenuItem
+                                key={country}
+                                onClick={() =>
+                                  handleDownload(
+                                    `/forms/${form.id}/export/xlsform?country=${encodeURIComponent(country)}&default_lang=${lang}`,
+                                    `${form.name.toLowerCase().replace(/\s+/g, "_")}_${country.toLowerCase()}_xlsform.xlsx`,
+                                    form.id
+                                  )
+                                }
+                                disabled={
+                                  downloadingId !== null || !form.published_at
+                                }
+                              >
+                                <Download className="w-3.5 h-3.5 mr-2 text-teal-600" />
+                                <span>
+                                  XLSForm ({country} · {lang})
+                                </span>
+                              </DropdownMenuItem>
+                            ))}
                           </DropdownMenuContent>
                         </DropdownMenu>
                         <button
@@ -486,6 +601,106 @@ export default function FormManagementPage() {
               )}
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={!!koboModalForm}
+        onOpenChange={(open) => !open && setKoboModalForm(null)}
+      >
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center space-x-2 text-slate-800">
+              <Link2 className="w-5 h-5 text-teal-600" />
+              <span>Kobo Sources — {koboModalForm?.name}</span>
+            </DialogTitle>
+            <DialogDescription>
+              Map country-specific KoboToolbox asset UIDs to this master form.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            {koboError && (
+              <div className="bg-red-50 border border-red-200 text-red-700 rounded-lg px-3 py-2 text-xs">
+                {koboError}
+              </div>
+            )}
+            {koboLoading && koboSources.length === 0 ? (
+              <div className="flex items-center justify-center py-6 text-slate-400">
+                <Loader2 className="w-5 h-5 animate-spin mr-2" />
+                Loading sources...
+              </div>
+            ) : koboSources.length === 0 ? (
+              <p className="text-sm text-slate-500 py-2">
+                No external Kobo sources linked yet.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
+                {koboSources.map((src) => (
+                  <div
+                    key={src.id}
+                    className="flex items-center justify-between px-3 py-2 text-sm"
+                  >
+                    <div>
+                      <span className="font-mono text-xs bg-slate-100 px-2 py-0.5 rounded">
+                        {src.kobo_asset_id}
+                      </span>
+                      <span className="ml-2 text-slate-600">
+                        {src.country || "All"}
+                        {src.label ? ` · ${src.label}` : ""}
+                        {!src.is_active ? " (Inactive)" : ""}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteKoboSource(src.id)}
+                      className="text-red-500 hover:text-red-700 p-1"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <form
+              onSubmit={handleAddKoboSource}
+              className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-100"
+            >
+              <input
+                type="text"
+                value={newAssetId}
+                onChange={(e) => setNewAssetId(e.target.value)}
+                placeholder="Kobo Asset UID"
+                required
+                className="sm:col-span-2 border border-slate-200 rounded-lg px-3 py-2 text-sm"
+              />
+              <select
+                value={newCountry}
+                onChange={(e) => setNewCountry(e.target.value)}
+                className="border border-slate-200 rounded-lg px-2 py-2 text-sm bg-white"
+              >
+                <option value="Burundi">Burundi</option>
+                <option value="Rwanda">Rwanda</option>
+                <option value="Tanzania">Tanzania</option>
+                <option value="Kenya">Kenya</option>
+                <option value="Uganda">Uganda</option>
+              </select>
+              <input
+                type="text"
+                value={newLabel}
+                onChange={(e) => setNewLabel(e.target.value)}
+                placeholder="Label (optional)"
+                className="border border-slate-200 rounded-lg px-2 py-2 text-sm bg-white"
+              />
+              <Button
+                type="submit"
+                disabled={koboLoading}
+                className="sm:col-span-4 bg-teal-600 hover:bg-teal-700 text-white"
+              >
+                <Plus className="w-4 h-4 mr-1" />
+                Add Kobo Source
+              </Button>
+            </form>
+          </div>
         </DialogContent>
       </Dialog>
 

@@ -31,6 +31,7 @@ test("renders map legend details for wetland domain", () => {
   expect(screen.getByText(messages.legend.healthy)).toBeInTheDocument();
   expect(screen.getByText(messages.legend.atRisk)).toBeInTheDocument();
   expect(screen.getByText(messages.legend.critical)).toBeInTheDocument();
+  expect(screen.getByText(messages.legend.noData)).toBeInTheDocument();
   expect(
     screen.queryByText(messages.legend.criticalSeverity)
   ).not.toBeInTheDocument();

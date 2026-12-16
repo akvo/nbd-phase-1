@@ -347,6 +347,7 @@ def create_site(
             code=site.code,
             wetland_id=site.wetland_id,
             name=site.name,
+            country=site.country,
             description=site.description,
             geom=from_shape(shape(site.geom), srid=4326),
         )
@@ -417,6 +418,9 @@ def update_site(
 
     if site.name is not None:
         db_site.name = site.name
+
+    if site.country is not None:
+        db_site.country = site.country
 
     if site.description is not None:
         db_site.description = site.description
@@ -521,8 +525,21 @@ def create_sub_county(
     "/reference/sub-counties",
     response_model=list[schemas.SpatialBoundary],
 )
-def list_all_sub_counties(db: Session = Depends(get_db)):
-    return db.query(SpatialBoundary).all()
+def list_all_sub_counties(
+    basin: Optional[str] = None,
+    country: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    from app.services.spatial_service import normalize_country_name
+
+    query = db.query(SpatialBoundary)
+    if basin:
+        query = query.join(Basin).filter(Basin.code == basin.strip().upper())
+    if country:
+        canonical = normalize_country_name(country)
+        if canonical:
+            query = query.filter(SpatialBoundary.country == canonical)
+    return query.all()
 
 
 @router.get(

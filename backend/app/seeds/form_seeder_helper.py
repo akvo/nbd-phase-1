@@ -6,6 +6,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 from app.models.form import (
     Form,
+    FormKoboSource,
     QuestionGroup,
     Question,
     Option,
@@ -135,9 +136,21 @@ def seed_forms(
             continue
 
         # 1. Upsert Form
+        import uuid as uuid_lib
+
         form_id = form_data.get("form_id") or form_data.get("id")
+        form_uuid = form_data.get("uuid")
         form = None
-        if form_id:
+        if form_uuid:
+            try:
+                form = (
+                    db.query(Form)
+                    .filter(Form.uuid == uuid_lib.UUID(str(form_uuid)))
+                    .first()
+                )
+            except (ValueError, TypeError):
+                form = None
+        if not form and form_id:
             form = db.query(Form).filter(Form.id == form_id).first()
         if not form:
             form = db.query(Form).filter(Form.name.ilike(form_name)).first()
@@ -181,14 +194,20 @@ def seed_forms(
             else form_data.get("version", 1)
         )
         if not form:
-            form = Form(
-                name=form_name,
-                version=form_version,
-                type=form_type,
-                status=1,
-                translations=translations,
-                languages=languages,
-            )
+            form_kwargs = {
+                "name": form_name,
+                "version": form_version,
+                "type": form_type,
+                "status": 1,
+                "translations": translations,
+                "languages": languages,
+            }
+            if form_uuid:
+                try:
+                    form_kwargs["uuid"] = uuid_lib.UUID(str(form_uuid))
+                except (ValueError, TypeError):
+                    pass
+            form = Form(**form_kwargs)
             db.add(form)
             db.flush()
             logger.info(
@@ -519,12 +538,54 @@ def seed_forms(
             )
             db.flush()
 
-        # 6. Publish Form to make it active and generate a schema snapshot
+        # 6. Upsert optional kobo_sources mappings
+        for ks_data in form_data.get("kobo_sources") or []:
+            asset_id = ks_data.get("kobo_asset_id")
+            if not asset_id:
+                continue
+            existing_ks = (
+                db.query(FormKoboSource)
+                .filter(FormKoboSource.kobo_asset_id == asset_id)
+                .first()
+            )
+            if not existing_ks:
+                db.add(
+                    FormKoboSource(
+                        form_id=form.id,
+                        kobo_asset_id=asset_id,
+                        country=ks_data.get("country"),
+                        label=ks_data.get("label"),
+                        field_map=ks_data.get("field_map"),
+                        is_active=ks_data.get("is_active", True),
+                    )
+                )
+            else:
+                existing_ks.form_id = form.id
+                existing_ks.country = ks_data.get("country")
+                existing_ks.label = ks_data.get("label")
+                existing_ks.field_map = ks_data.get("field_map")
+                existing_ks.is_active = ks_data.get("is_active", True)
+            db.flush()
+
+        # 7. Publish Form to make it active and generate a schema snapshot
         should_publish = (
             publish_override if publish_override is not None else True
         )
         if should_publish:
             publish_form_snapshot(form, db, version_override=version_override)
+
+    from sqlalchemy import text
+
+    try:
+        with db.begin_nested():
+            db.execute(
+                text(
+                    "SELECT setval(pg_get_serial_sequence('forms', 'id'), "
+                    "COALESCE((SELECT MAX(id) FROM forms), 1), true)"
+                )
+            )
+    except Exception:
+        pass
 
     logger.info("Database seeding successfully completed!")
 

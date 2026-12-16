@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from app.mail import EmailService
 from app.models.audit_log import AuditLog
 from app.models.dead_letter import DeadLetter
-from app.models.form import Form
+from app.models.form import Form, FormKoboSource, FormType
 from app.models.spatial import Basin, Site
 from app.models.submission import Answer, Datapoint, SubmissionStatus
 from app.models.sync_watermark import SyncWatermark
@@ -370,25 +370,40 @@ def _sync_kobo_submissions_core(db: Session) -> Dict[str, Any]:
         if not form_name or not uid:
             continue
 
-        # Match by kobo_asset_id first, then fallback to form name
-        # (lowercase & stripped)
-        normalized_name = _apply_env_filter(form_name)
-        if normalized_name is None:
-            continue
-
-        db_form = (
-            db.query(Form)
-            .filter(
-                (Form.kobo_asset_id == uid)
-                | (func.lower(func.trim(Form.name)) == normalized_name)
-            )
+        # Match by FormKoboSource.kobo_asset_id or Form.kobo_asset_id FIRST
+        # (before env name filter so country-specific Kobo titles never skip)
+        kobo_source = (
+            db.query(FormKoboSource)
+            .filter(FormKoboSource.kobo_asset_id == uid)
             .first()
         )
+        if kobo_source:
+            if not kobo_source.is_active:
+                logger.info(
+                    "Skipping inactive Kobo source UID: %s", uid
+                )
+                continue
+            db_form = kobo_source.form
+        else:
+            db_form = (
+                db.query(Form).filter(Form.kobo_asset_id == uid).first()
+            )
+            if not db_form:
+                normalized_name = _apply_env_filter(form_name)
+                if normalized_name is None:
+                    continue
+                db_form = (
+                    db.query(Form)
+                    .filter(
+                        func.lower(func.trim(Form.name)) == normalized_name
+                    )
+                    .first()
+                )
         if not db_form:
             continue
 
-        # If matched by name but kobo_asset_id is not set, update it
-        if not db_form.kobo_asset_id:
+        # If matched by name on legacy form without kobo_asset_id, set it
+        if not kobo_source and not db_form.kobo_asset_id:
             db_form.kobo_asset_id = uid
             db.commit()
 
@@ -459,6 +474,14 @@ def _sync_kobo_submissions_core(db: Session) -> Dict[str, Any]:
                 latest_submission_time = sub_time
 
             try:
+                # Apply optional field_map aliases onto a shallow copy
+                if kobo_source and kobo_source.field_map:
+                    mapped_sub = dict(sub)
+                    for src_key, target_key in kobo_source.field_map.items():
+                        if src_key in sub and target_key not in mapped_sub:
+                            mapped_sub[target_key] = sub[src_key]
+                    sub = mapped_sub
+
                 with db.begin_nested():
                     # Determine spatial anchor
                     # (site_id, basin_id, or wetland_id)
@@ -485,23 +508,38 @@ def _sync_kobo_submissions_core(db: Session) -> Dict[str, Any]:
                                 val = sub.get(str(question.id))
 
                             if val is not None:
-                                site_obj = (
-                                    db.query(Site)
-                                    .filter(
-                                        (
-                                            func.lower(Site.code)
-                                            == func.lower(str(val))
-                                        )
-                                        | (
-                                            func.lower(Site.name)
-                                            == func.lower(str(val))
-                                        )
+                                site_q = db.query(Site).filter(
+                                    (
+                                        func.lower(Site.code)
+                                        == func.lower(str(val))
                                     )
-                                    .first()
+                                    | (
+                                        func.lower(Site.name)
+                                        == func.lower(str(val))
+                                    )
                                 )
+                                if kobo_source and kobo_source.country:
+                                    site_obj = site_q.filter(
+                                        func.lower(Site.country)
+                                        == func.lower(kobo_source.country)
+                                    ).first()
+                                    if not site_obj:
+                                        site_obj = site_q.first()
+                                else:
+                                    site_obj = site_q.first()
                                 if site_obj:
                                     selected_site_id = site_obj.id
                                     break
+
+                    # Enforce valid site_id for Citizen Scientist forms
+                    if (
+                        db_form.type == FormType.CITIZEN_SCIENTIST.value
+                        and selected_site_id is None
+                    ):
+                        raise ValueError(
+                            "Citizen Scientist submission missing valid "
+                            "site_id"
+                        )
 
                     # 2. If no site is explicitly matched,
                     # check _geolocation for containing basin
@@ -527,9 +565,13 @@ def _sync_kobo_submissions_core(db: Session) -> Dict[str, Any]:
                                 "coordinates": [lon, lat],
                             }
 
-                    # 3. Fallback to default basin
+                    # 3. Prefer kobo_source.basin_id before default_basin
                     if not selected_site_id and not selected_basin_id:
-                        selected_basin_id = default_basin.id
+                        selected_basin_id = (
+                            kobo_source.basin_id
+                            if (kobo_source and kobo_source.basin_id)
+                            else default_basin.id
+                        )
                         if (
                             isinstance(geolocation, list)
                             and len(geolocation) >= 2

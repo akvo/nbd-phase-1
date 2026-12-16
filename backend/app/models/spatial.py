@@ -14,6 +14,11 @@ class BoundaryLevel(int, enum.Enum):
     WARD = 4  # Ward / Local Community
 
 
+class WaterbodyType(str, enum.Enum):
+    WETLAND = "WETLAND"
+    RIVER = "RIVER"
+
+
 class Basin(Base):
     __tablename__ = "basins"
 
@@ -38,7 +43,13 @@ class Wetland(Base):
         nullable=False,
     )
     name = Column(String(150), nullable=False)
-    geom = Column(Geometry("MULTIPOLYGON", srid=4326), nullable=False)
+    waterbody_type = Column(
+        String(20),
+        nullable=False,
+        default=WaterbodyType.WETLAND.value,
+        server_default=WaterbodyType.WETLAND.value,
+    )
+    geom = Column(Geometry("GEOMETRY", srid=4326), nullable=False)
 
     basin = relationship("Basin", back_populates="wetlands")
     sites = relationship(
@@ -57,10 +68,17 @@ class Site(Base):
         nullable=False,
     )
     name = Column(String(150), nullable=False)
+    country = Column(String(50), nullable=True, index=True)
     description = Column(Text, nullable=True)
     geom = Column(Geometry("POINT", srid=4326), nullable=False)
 
     wetland = relationship("Wetland", back_populates="sites")
+
+    @property
+    def basin_code(self) -> str | None:
+        if self.wetland and self.wetland.basin:
+            return self.wetland.basin.code
+        return None
 
 
 class SpatialBoundary(Base):
@@ -69,6 +87,7 @@ class SpatialBoundary(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     name = Column(String(100), nullable=False)
     level = Column(Integer, nullable=False, index=True)
+    country = Column(String(50), nullable=True, index=True)
     parent_id = Column(
         UUID(as_uuid=True),
         ForeignKey("spatial_boundaries.id", ondelete="CASCADE"),

@@ -15,6 +15,9 @@ interface MapFilterProps {
   selectedBasin: string;
   onBasinChange: (val: string) => void;
   // Spatial location cascade
+  countries?: { value: string; label: string }[];
+  selectedCountry?: string;
+  onCountryChange?: (val: string) => void;
   counties?: { value: string; label: string }[];
   selectedCounty?: string;
   onCountyChange?: (val: string) => void;
@@ -43,6 +46,9 @@ export function MapFilter({
   basins,
   selectedBasin,
   onBasinChange,
+  countries = [],
+  selectedCountry = "",
+  onCountryChange,
   counties = [],
   selectedCounty = "",
   onCountyChange,
@@ -80,6 +86,7 @@ export function MapFilter({
       : ["All", "Critical", "Elevated"];
 
   const hasActiveFilters =
+    selectedCountry !== "" ||
     selectedCounty !== "" ||
     selectedSubCounty !== "" ||
     selectedWard !== "" ||
@@ -102,6 +109,16 @@ export function MapFilter({
               onChange={onBasinChange}
             />
           </div>
+
+          {countries.length > 0 && onCountryChange && (
+            <div className="flex-1 md:w-44 md:flex-none">
+              <Dropdown
+                options={countries}
+                value={selectedCountry}
+                onChange={onCountryChange}
+              />
+            </div>
+          )}
 
           {/* Cascaded Location Dropdowns */}
           {counties.length > 0 && onCountyChange && (

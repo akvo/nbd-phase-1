@@ -39,6 +39,7 @@
       "apply": "Apply",
       "present": "Present",
       "allCounties": "All Counties",
+      "allCountries": "All Countries",
       "allSubCounties": "All Sub-Counties",
       "allWards": "All Wards",
       "upTo": "Up to"
@@ -76,6 +77,7 @@
     "healthy": "Healthy",
     "atRisk": "At Risk",
     "critical": "Critical",
+    "noData": "No Data",
     "pollutionIncidents": "Pollution Incidents",
     "criticalSeverity": "Critical Severity",
     "elevatedSeverity": "Elevated Severity",

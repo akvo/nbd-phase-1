@@ -1,6 +1,7 @@
-from app.models.spatial import Basin, Wetland, Site
+from app.models.spatial import Basin, Wetland, Site, SpatialBoundary
 from app.models.form import (
     Form,
+    FormKoboSource,
     QuestionGroup,
     Question,
     Option,
@@ -23,7 +24,9 @@ __all__ = [
     "Basin",
     "Wetland",
     "Site",
+    "SpatialBoundary",
     "Form",
+    "FormKoboSource",
     "QuestionGroup",
     "Question",
     "Option",
