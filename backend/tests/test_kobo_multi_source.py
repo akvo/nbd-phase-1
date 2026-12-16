@@ -660,4 +660,17 @@ def test_submissions_filter_by_basin_id_and_reported_country(
     assert r_kagera.status_code == 200
     kagera_ids = [item["id"] for item in r_kagera.json()]
     assert dp_basin_kagera.id in kagera_ids
+    assert dp_bi.id in kagera_ids
+    assert dp_rw.id in kagera_ids
     assert dp_mara.id not in kagera_ids
+
+    r_admin_kagera = client.get(
+        f"/api/v1/admin/submissions?basin_id={kagera.id}",
+        headers=hdrs,
+    )
+    assert r_admin_kagera.status_code == 200
+    admin_kagera_ids = [item["id"] for item in r_admin_kagera.json()]
+    assert dp_basin_kagera.id in admin_kagera_ids
+    assert dp_bi.id in admin_kagera_ids
+    assert dp_rw.id in admin_kagera_ids
+    assert dp_mara.id not in admin_kagera_ids

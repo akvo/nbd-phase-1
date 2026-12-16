@@ -255,7 +255,9 @@ def list_submissions(
                 or_(Form.name == form_name, Form.type == form_type)
             )
     if basin_id is not None:
-        query = query.filter(Datapoint.basin_id == basin_id)
+        from app.services.spatial_service import apply_basin_filter
+
+        query = apply_basin_filter(query, db, basin_id)
     if wetland_id is not None:
         query = query.filter(Datapoint.wetland_id == wetland_id)
     if site_id is not None:

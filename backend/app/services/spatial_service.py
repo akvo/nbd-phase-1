@@ -12,7 +12,14 @@ from functools import lru_cache
 from typing import Dict, List, Optional, Tuple
 from sqlalchemy import or_, text
 from sqlalchemy.orm import Session, joinedload
-from app.models.spatial import SpatialBoundary, Basin, BoundaryLevel
+from app.models.spatial import (
+    SpatialBoundary,
+    Basin,
+    BoundaryLevel,
+    Site,
+    Wetland,
+)
+from app.models.submission import Datapoint
 
 
 @lru_cache(maxsize=1)
@@ -211,3 +218,20 @@ def get_boundary_by_id(
         )
     except Exception:
         return None
+
+
+def apply_basin_filter(query, db: Session, basin_id):
+    """Filter a Datapoint query by basin_id across all spatial anchors."""
+    wetland_ids = db.query(Wetland.id).filter(Wetland.basin_id == basin_id)
+    site_ids = (
+        db.query(Site.id)
+        .join(Wetland, Site.wetland_id == Wetland.id)
+        .filter(Wetland.basin_id == basin_id)
+    )
+    return query.filter(
+        or_(
+            Datapoint.basin_id == basin_id,
+            Datapoint.wetland_id.in_(wetland_ids),
+            Datapoint.site_id.in_(site_ids),
+        )
+    )
